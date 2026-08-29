@@ -103,10 +103,10 @@ explicitly out of scope for MVP.
 > DEF: Summarizer
 >
 > The Agent the Driver invokes to turn a single whitelisted Mail Item into
-> an Item Summary. The Summarizer runs with a deliberately minimized
-> tool/permission surface (see §6) and has no direct Provider access of its
-> own. Whether the Summarizer runs per Mail Item or per Thread (grouping a
-> Mail Item together with its replies) is still open — see §11.
+> an Item Summary. The Summarizer runs per Mail Item, not per Thread —
+> each reply in a thread gets its own Item Summary — with a deliberately
+> minimized tool/permission surface (see §6) and has no direct Provider
+> access of its own.
 
 > DEF: Checkpoint
 >
@@ -155,9 +155,20 @@ explicitly out of scope for MVP.
 
 > REQ: Processing is checkpointed and idempotent.
 >
-> Each Driver run processes "everything new since the last Checkpoint" and
-> advances the Checkpoint only after a run completes successfully. Running
-> the Driver twice over the same mail produces no duplicate Item Summaries.
+> Each Driver run processes "everything new since the last Checkpoint," in
+> a fixed order, advancing the Checkpoint after each Item Summary is
+> persisted — not only once at the end of a run. Running the Driver twice
+> over the same mail produces no duplicate Item Summaries.
+
+> REQ: A failed run halts rather than retries in-place.
+>
+> If processing a Mail Item fails for any reason — a transient JMAP error,
+> the Summarizer's output failing validation, a process crash — the Driver
+> does not retry that Mail Item within the same run. The run simply ends;
+> because the Checkpoint has already advanced past every Mail Item
+> completed so far, no work is lost, and the next scheduled run picks up
+> the remainder as "new since last Checkpoint." In-run retry/backoff logic
+> is not part of MVP — see §10.
 
 > REQ: Correctness does not depend on scheduler sophistication.
 >
@@ -183,25 +194,34 @@ known to be whitelisted.
 > The token is created in Fastmail's own settings with the minimum scope
 > `imail` needs (mail read/write). It is never a full account password.
 
-For MVP, whitelisting is **manual and provider-side**: Adrian creates and
-maintains folders and/or keywords in the Fastmail web UI, and the Driver
-treats membership in those as the Whitelist. This avoids building any
-custom filter logic for MVP, and keeps whitelist membership visible and
-auditable in a UI Adrian already uses.
+For MVP, whitelisting is **manual and provider-side**, using a Fastmail
+**keyword** rather than a folder: a keyword is non-exclusive and doesn't
+move a Mail Item out of Adrian's normal Inbox view, unlike filing it into
+a folder — the semantics Adrian actually wants. Adrian populates the
+keyword using Fastmail's own **Rules** facility (Settings → Rules:
+conditions on sender/subject/etc., with an "add keyword" action), rather
+than tagging messages by hand one at a time, though hand-tagging remains a
+fallback. The Driver treats membership in that keyword as the Whitelist
+directly. This avoids building any custom filter logic inside `imail`
+itself for MVP, and keeps whitelist membership visible and auditable in a
+UI Adrian already uses.
 
 > REQ: Whitelist membership is manually authored, provider-side, for MVP.
 >
 > The Driver does not implement its own filtering logic (sender rules,
-> content matching, etc.) in MVP. It queries Fastmail for Mail Items that
-> already sit in Adrian-designated folders/keywords and treats that
-> membership as the Whitelist directly.
+> content matching, etc.) in `imail` itself for MVP — any such logic lives
+> in Fastmail's own Rules, authored by Adrian. The Driver queries Fastmail
+> for Mail Items carrying the Adrian-designated Whitelist keyword and
+> treats that membership as the Whitelist directly.
 
 > REQ: Whitelisted Mail Item bodies, not just headers, are retrieved.
 >
 > The Driver fetches full text bodies for Mail Items that pass the
 > Whitelist, since an Item Summary over subject lines alone isn't useful.
-> (An early build iteration may temporarily work headers-only as a
-> stepping stone — see §11 — but that is not the target design.)
+> A headers-only skeleton run — proving the Whitelist-query → Checkpoint →
+> Summarizer → persisted-state plumbing before tackling body/MIME parsing
+> — is a reasonable pre-MVP scaffolding step, but is explicitly less than
+> MVP, not a stand-in for it.
 
 ## 6. Security & Privacy of the Summarizer
 
@@ -269,11 +289,12 @@ never version-controlled by accident.
 The Driver runs as a **laptop cron job** — the `imail` container runs on
 Adrian's laptop, not in a persistent hosted environment, so the Driver has
 to tolerate the laptop being asleep or off for stretches. Per §4's
-idempotent-Checkpoint requirement, this is a latency concern rather than a
+per-item Checkpoint requirement, this is purely a latency concern, not a
 correctness one: plain cron is sufficient for MVP, since a missed tick is
-simply caught up on next run. A systemd user timer with `Persistent=true`
-(or anacron) would reduce the delay after a long sleep, but is a tuning
-decision, not a requirement, and is left open (§11).
+simply caught up on the next run with no special catch-up logic needed. A
+systemd user timer with `Persistent=true` (or anacron) would reduce the
+delay after a long sleep, but that's a tuning decision for later — plain
+cron is the MVP choice.
 
 Claude Code's own cloud routine scheduling (`CronCreate` and similar) was
 considered and set aside for MVP: it runs Agent turns in a hosted sandbox
@@ -319,6 +340,17 @@ decided:
 - **Handling "big" Tags.** A Tag applied to a very large number of Mail
   Items could itself blow out the Digest pass's context once that pass
   exists. Acknowledged, not solved.
+- **Thread coherence in the Digest pass.** Because the Summarizer Tags
+  each Mail Item independently (§4), messages in the same email thread can
+  end up with inconsistent Tags and risk being scattered rather than read
+  together once the Digest pass clusters by Tag. That pass will need a
+  deterministic rekeying axis — e.g. Fastmail's Thread ID — alongside
+  Tag-based clustering to keep threads coherent. Noted here so it isn't
+  lost; not solved by MVP.
+- **In-run retry/backoff for transient failures.** MVP relies entirely on
+  per-item Checkpoint advancement plus the next scheduled cron run to
+  recover from any failure (see the halt-rather-than-retry REQ in §4).
+  Explicit retry/backoff logic, if ever needed, is future work.
 - **Gmail integration.** A Gmail MCP integration is available in this
   environment and could plausibly replace or complement JMAP for Gmail
   later, but is untouched by MVP.
@@ -345,17 +377,10 @@ decided:
 Unlike §10, these are things MVP does need answers to, just not yet
 decided:
 
-- Exact Fastmail folder/keyword name(s) to use as the Whitelist — do
-  suitable folders already exist, or do they need to be created?
-- Whether the very first build iteration works headers-only before adding
-  body retrieval, as a staged way of getting a skeleton pipeline working.
-- Whether the Summarizer's single pass runs per Mail Item or per Thread
-  (grouping a Mail Item together with its replies before summarizing).
+- The exact Fastmail keyword name to use for the Whitelist (e.g.
+  `imail-whitelist`), and the exact Rule(s) Adrian sets up to populate it.
 - The exact mechanism for scoping the headless Claude Code Summarizer's
   tool permissions (which CLI flags/config).
-- Cron vs. a systemd user timer (`Persistent=true`) for scheduling.
-- Error handling / retry behavior on JMAP failures, and what happens to
-  the Checkpoint if a run fails partway through.
 
 ## Appendix: Index of Definitions and Requirements
 
@@ -369,13 +394,14 @@ Summarizer · Checkpoint · Item Summary · Tag · Digest
 4. The Driver owns all Provider credentials.
 5. The Summarizer never has direct Provider access.
 6. Processing is checkpointed and idempotent.
-7. Correctness does not depend on scheduler sophistication.
-8. Fastmail is accessed via JMAP using a scoped API token.
-9. Whitelist membership is manually authored, provider-side, for MVP.
-10. Whitelisted Mail Item bodies, not just headers, are retrieved.
-11. The Summarizer's tool/permission surface is minimized.
-12. Mail content is presented to the Summarizer as untrusted data.
-13. The Summarizer's output is validated before use.
-14. Provider secrets are never stored in the version-controlled worktree.
-15. Config, state, and generated data are kept in separate directories.
-16. MVP's output is Item Summaries persisted to imail's own state.
+7. A failed run halts rather than retries in-place.
+8. Correctness does not depend on scheduler sophistication.
+9. Fastmail is accessed via JMAP using a scoped API token.
+10. Whitelist membership is manually authored, provider-side, for MVP.
+11. Whitelisted Mail Item bodies, not just headers, are retrieved.
+12. The Summarizer's tool/permission surface is minimized.
+13. Mail content is presented to the Summarizer as untrusted data.
+14. The Summarizer's output is validated before use.
+15. Provider secrets are never stored in the version-controlled worktree.
+16. Config, state, and generated data are kept in separate directories.
+17. MVP's output is Item Summaries persisted to imail's own state.
