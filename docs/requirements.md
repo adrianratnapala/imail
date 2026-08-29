@@ -166,7 +166,8 @@ explicitly out of scope for MVP.
 > the Summarizer's output failing validation, a process crash — the Driver
 > does not retry that Mail Item within the same run. The run simply ends;
 > because the Checkpoint has already advanced past every Mail Item
-> completed so far, no work is lost, and the next scheduled run picks up
+> completed so far, no work is lost, and the next run — whether the next
+> scheduled cron tick or a manual re-invocation during testing — picks up
 > the remainder as "new since last Checkpoint." In-run retry/backoff logic
 > is not part of MVP — see §10.
 
@@ -348,9 +349,12 @@ decided:
   Tag-based clustering to keep threads coherent. Noted here so it isn't
   lost; not solved by MVP.
 - **In-run retry/backoff for transient failures.** MVP relies entirely on
-  per-item Checkpoint advancement plus the next scheduled cron run to
-  recover from any failure (see the halt-rather-than-retry REQ in §4).
-  Explicit retry/backoff logic, if ever needed, is future work.
+  per-item Checkpoint advancement plus the next run — scheduled or manual
+  — to recover from any failure (see the halt-rather-than-retry REQ in
+  §4). During manual testing, "retry" just means Adrian re-running the
+  Driver by hand. Explicit automated retry/backoff logic is likely future
+  work once that manual step stops being good enough, but isn't part of
+  MVP now.
 - **Gmail integration.** A Gmail MCP integration is available in this
   environment and could plausibly replace or complement JMAP for Gmail
   later, but is untouched by MVP.
