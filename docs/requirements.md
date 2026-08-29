@@ -1,19 +1,17 @@
 # imail Requirements
 
 **Status:** Draft — MVP scope
-**Last updated:** 2026-08-23
+**Last updated:** 2026-08-29
 
 This document describes `imail` — an AI helper for Adrian's email, starting
-with the minimum viable version: a bot that reads a manually-whitelisted subset
-of Fastmail, produces a digest, tags messages, and delivers the digest back to
-Adrian. Later scope (Gmail, Obsidian integration, richer agent tool use) is
-noted but intentionally deferred.
-
-AR: So tagging and digest are both in the MVP -- we will probalby narrow
-AR: it down to one or the other, but let's talk a little about implementation
-AR: before we get there.  In particular I am interested in how we select
-AR: the amount of content that gets lumped into a single agent invocation
-AR: and how we deal with context size.
+with the minimum viable version: a bot that reads a manually-whitelisted
+subset of Fastmail and, for each Mail Item, produces a short prose summary
+plus a set of open-vocabulary Tags, persisted to imail's own state.
+Cross-item synthesis into a human-readable Digest — the overall gist of
+what's been going on across several related Mail Items — is explicitly
+later scope, built as a second pass over these per-item summaries once
+enough of them exist (see §10). Later scope (the Digest, Gmail, Obsidian
+integration, richer agent tool use) is noted but intentionally deferred.
 
 The document mixes ordinary prose with two kinds of formal clauses:
 
@@ -77,11 +75,13 @@ choice below exists in service of it.
 
 ## 3. Scope
 
-MVP is a **Fastmail digest bot**: it reads whitelisted mail, produces a
-digest, tags messages back on the Provider, and emails the digest to
-Adrian. Gmail, Obsidian integration, and giving the Summarizer real-world
-tools (calendar, web search, etc.) are explicitly out of scope for MVP —
-see §9.
+MVP is a **Fastmail labelling bot**: for each Mail Item that passes the
+Whitelist, it produces an Item Summary — prose plus open-vocabulary Tags —
+and persists it to imail's own state. Cross-item synthesis into a Digest,
+writing Tags back to the Provider, and delivering anything to Adrian are all
+later scope — see §10. Gmail, Obsidian integration, and giving the
+Summarizer real-world tools (calendar, web search, etc.) are also
+explicitly out of scope for MVP.
 
 > REQ: MVP targets Fastmail only.
 >
@@ -97,29 +97,47 @@ see §9.
 > The deterministic (non-Agent) component that owns all Provider
 > credentials and orchestrates one processing run: querying the Provider
 > for whitelisted Mail Items, invoking the Summarizer, validating its
-> output, and performing all resulting Provider writes and Digest delivery.
+> output, and persisting the result to imail's own state. (A later pass
+> may add Provider writes and Digest delivery to this list — see §10.)
 
 > DEF: Summarizer
 >
-> The Agent the Driver invokes to turn a batch of whitelisted Mail Items
-> into a Digest and a set of proposed Tags. The Summarizer runs with a
-> deliberately minimized tool/permission surface (see §6) and has no
-> direct Provider access of its own.
+> The Agent the Driver invokes to turn a single whitelisted Mail Item into
+> an Item Summary. The Summarizer runs with a deliberately minimized
+> tool/permission surface (see §6) and has no direct Provider access of its
+> own. Whether the Summarizer runs per Mail Item or per Thread (grouping a
+> Mail Item together with its replies) is still open — see §11.
 
 > DEF: Checkpoint
 >
 > A marker, persisted between runs, recording how much of a Provider's
 > mail stream the Driver has already processed.
 
-> DEF: Digest
+> DEF: Item Summary
 >
-> The human-readable summary the Summarizer produces from a batch of
-> whitelisted Mail Items.
+> The per-Mail-Item output of the Summarizer: prose capturing that Mail
+> Item's gist, plus a set of Tags. This is the unit of output for MVP. See
+> DEF: Digest for the cross-item synthesis planned for a later pass.
 
 > DEF: Tag
 >
-> A label the Driver writes back to the Provider (as a JMAP keyword)
-> reflecting `imail`'s categorization of a Mail Item.
+> A label the Summarizer assigns to a Mail Item as part of its Item
+> Summary. For MVP, Tags are **open-vocabulary**: the Summarizer invents
+> whatever labels fit each Mail Item, rather than choosing from a fixed
+> taxonomy. Fine-grained, overlapping Tags are expected and useful — they
+> are the raw material a later Digest pass clusters on. MVP Tags exist only
+> in imail's own state; they are not written back to the Provider (see
+> §10).
+
+> DEF: Digest
+>
+> A cross-Mail-Item synthesis — the overall gist of what's been going on
+> across several related Mail Items, e.g. several newsletters covering the
+> same current-affairs topic, or a thread of correspondence involving
+> several people. Produced by a second pass that reads across many Item
+> Summaries at once, typically selecting or clustering them by Tag, and
+> which may itself reshape the Tag vocabulary as a side effect of that
+> clustering. Deferred beyond MVP; see §10.
 
 > REQ: The Driver owns all Provider credentials.
 >
@@ -129,17 +147,17 @@ see §9.
 
 > REQ: The Summarizer never has direct Provider access.
 >
-> The Summarizer receives Mail Item content as input and returns a Digest
-> and proposed Tags as output; it does not call the Provider API itself.
-> All writes (Tags, Digest delivery) are performed by the Driver, using the
-> Summarizer's output only after that output is validated (§6).
+> The Summarizer receives Mail Item content as input and returns an Item
+> Summary as output; it does not call the Provider API itself. Persisting
+> that output (and, in a later pass, any Provider writes or Digest
+> delivery) is performed by the Driver, using the Summarizer's output only
+> after that output is validated (§6).
 
 > REQ: Processing is checkpointed and idempotent.
 >
 > Each Driver run processes "everything new since the last Checkpoint" and
 > advances the Checkpoint only after a run completes successfully. Running
-> the Driver twice over the same mail produces no duplicate Tags or
-> duplicate Digest content.
+> the Driver twice over the same mail produces no duplicate Item Summaries.
 
 > REQ: Correctness does not depend on scheduler sophistication.
 >
@@ -155,9 +173,10 @@ Fastmail is accessed via **JMAP** (not IMAP), using a scoped API token
 (bearer auth), not an account password or IMAP app password. JMAP was
 chosen because its data model separates *mailbox membership* (folders)
 from *keywords* (tags) much as Gmail separates messages from labels — a
-good structural fit for writing categorization back as a Tag — and because
-it allows fetching headers/metadata for a filtering pass without pulling
-full bodies until a Mail Item is already known to be whitelisted.
+good structural fit for writing categorization back as a Tag in a later
+pass (see §10) — and because it allows fetching headers/metadata for a
+filtering pass without pulling full bodies until a Mail Item is already
+known to be whitelisted.
 
 > REQ: Fastmail is accessed via JMAP using a scoped API token.
 >
@@ -180,9 +199,9 @@ auditable in a UI Adrian already uses.
 > REQ: Whitelisted Mail Item bodies, not just headers, are retrieved.
 >
 > The Driver fetches full text bodies for Mail Items that pass the
-> Whitelist, since a Digest over subject lines alone isn't a useful
-> summary. (An early build iteration may temporarily work headers-only as
-> a stepping stone — see §10 — but that is not the target design.)
+> Whitelist, since an Item Summary over subject lines alone isn't useful.
+> (An early build iteration may temporarily work headers-only as a
+> stepping stone — see §11 — but that is not the target design.)
 
 ## 6. Security & Privacy of the Summarizer
 
@@ -208,10 +227,11 @@ manipulate an Agent that has any ability to act.
 
 > REQ: The Summarizer's output is validated before use.
 >
-> The Driver checks the Summarizer's output before acting on it — e.g. a
-> proposed Tag must come from an allowed set of categories before the
-> Driver writes it back to the Provider. Free-form Summarizer output is
-> never passed straight through to a Provider write.
+> The Driver checks the Summarizer's output before persisting it — e.g. an
+> Item Summary must be well-formed (summary text plus a list of Tags, not
+> arbitrary structure) before the Driver writes it to imail's own state.
+> Free-form Summarizer output is never persisted unchecked, even though
+> Tags themselves are open-vocabulary and unconstrained in content.
 
 Claude Code's own permission system is the first line of defense here.
 Further sandboxing of the `imail` container itself (tighter LXC
@@ -229,9 +249,9 @@ never version-controlled by accident.
 
 | Directory | Contents |
 |---|---|
-| `~/.config/imail/` | Non-secret configuration (which folders/keywords count as the Whitelist, Digest settings) and the Fastmail API token, kept in a restricted-permission file separate from the rest of config |
+| `~/.config/imail/` | Non-secret configuration (which folders/keywords count as the Whitelist) and the Fastmail API token, kept in a restricted-permission file separate from the rest of config |
 | `~/.local/state/imail/` | The Checkpoint, and other run bookkeeping/logs |
-| `~/.local/share/imail/` | Generated output — e.g. Digests dumped locally during the evaluation phase described in §8 |
+| `~/.local/share/imail/` | Generated output — Item Summaries (prose + Tags) for MVP; later, Digests |
 
 > REQ: Provider secrets are never stored in the version-controlled worktree.
 >
@@ -242,7 +262,7 @@ never version-controlled by accident.
 > REQ: Config, state, and generated data are kept in separate directories.
 >
 > `imail` does not mix its own configuration, its Checkpoint/run state, and
-> its generated Digests in one undifferentiated directory.
+> its generated Item Summaries in one undifferentiated directory.
 
 ## 8. Scheduling
 
@@ -253,7 +273,7 @@ idempotent-Checkpoint requirement, this is a latency concern rather than a
 correctness one: plain cron is sufficient for MVP, since a missed tick is
 simply caught up on next run. A systemd user timer with `Persistent=true`
 (or anacron) would reduce the delay after a long sleep, but is a tuning
-decision, not a requirement, and is left open (§10).
+decision, not a requirement, and is left open (§11).
 
 Claude Code's own cloud routine scheduling (`CronCreate` and similar) was
 considered and set aside for MVP: it runs Agent turns in a hosted sandbox
@@ -263,22 +283,42 @@ Agent-only steps that don't need Provider credentials.
 
 ## 9. Output & Delivery
 
-> REQ: MVP delivers Digests to Adrian's own inbox.
->
-> The "viable product" bar for MVP is: Digest content is emailed back to
-> Adrian. Whether delivery uses JMAP `EmailSubmission` or plain SMTP is an
-> implementation detail, deferred until this is actually built (§10).
+MVP's output is the Item Summaries themselves, persisted to
+`~/.local/share/imail/` (§7). There is no delivery step in MVP — nothing is
+emailed to Adrian and nothing is written back to the Provider; reviewing
+output for now means reading imail's own state directly.
 
-Before that delivery path is wired up, the earliest build iterations are
-expected to simply write Digests to `~/.local/share/imail/` for manual
-review, so the summarization quality can be evaluated without spamming
-Adrian's own inbox during development.
+> REQ: MVP's output is Item Summaries persisted to imail's own state.
+>
+> The "viable product" bar for MVP is: for each whitelisted Mail Item the
+> Driver processes, an Item Summary (prose + open-vocabulary Tags) exists
+> in imail's own state. Cross-item Digests, Provider-side Tag write-back,
+> and delivering anything to Adrian's inbox are out of scope for MVP — see
+> §10.
 
 ## 10. Deferred / Out of Scope for MVP
 
 These are noted so they aren't silently forgotten, not because they're
 decided:
 
+- **The Digest (cross-Mail-Item synthesis).** A second pass that reads
+  across multiple Item Summaries at once — selecting or clustering them by
+  Tag — to report on the overall gist of related mail (several newsletters
+  covering one topic, a multi-person email thread, etc.). May also reshape
+  or reconcile the Tag vocabulary as a side effect of that clustering. Not
+  part of MVP.
+- **Writing Tags back to the Provider** as JMAP keywords, and any other
+  Provider-side write. MVP's Tags live only in imail's own state.
+- **Delivering output to Adrian** — a digest email or otherwise. When this
+  is built, JMAP `EmailSubmission` vs. plain SMTP is the implementation
+  choice to make. MVP's output is read directly from imail's own state
+  instead.
+- **Tag/label reconciliation.** MVP's Tags are open-vocabulary with no
+  normalization step; near-duplicate Tags are expected and left for the
+  Digest pass (or a dedicated step) to handle later.
+- **Handling "big" Tags.** A Tag applied to a very large number of Mail
+  Items could itself blow out the Digest pass's context once that pass
+  exists. Acknowledged, not solved.
 - **Gmail integration.** A Gmail MCP integration is available in this
   environment and could plausibly replace or complement JMAP for Gmail
   later, but is untouched by MVP.
@@ -309,19 +349,18 @@ decided:
   suitable folders already exist, or do they need to be created?
 - Whether the very first build iteration works headers-only before adding
   body retrieval, as a staged way of getting a skeleton pipeline working.
+- Whether the Summarizer's single pass runs per Mail Item or per Thread
+  (grouping a Mail Item together with its replies before summarizing).
 - The exact mechanism for scoping the headless Claude Code Summarizer's
   tool permissions (which CLI flags/config).
-- Digest delivery mechanism: JMAP `EmailSubmission` vs SMTP.
 - Cron vs. a systemd user timer (`Persistent=true`) for scheduling.
-- The Tag/category taxonomy the Summarizer chooses from.
 - Error handling / retry behavior on JMAP failures, and what happens to
   the Checkpoint if a run fails partway through.
-- Digest cadence — daily, or tied to run frequency some other way?
 
 ## Appendix: Index of Definitions and Requirements
 
 **Definitions:** Mail Item · Provider · Agent · Whitelist · Driver ·
-Summarizer · Checkpoint · Digest · Tag
+Summarizer · Checkpoint · Item Summary · Tag · Digest
 
 **Requirements:**
 1. Agents never see unwhitelisted mail.
@@ -339,4 +378,4 @@ Summarizer · Checkpoint · Digest · Tag
 13. The Summarizer's output is validated before use.
 14. Provider secrets are never stored in the version-controlled worktree.
 15. Config, state, and generated data are kept in separate directories.
-16. MVP delivers Digests to Adrian's own inbox.
+16. MVP's output is Item Summaries persisted to imail's own state.
