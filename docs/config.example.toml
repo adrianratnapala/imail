@@ -1,0 +1,15 @@
+# Copy to ~/.config/imail/config.toml and fill in.
+# ~/.config/imail/ is under a dot-directory this repo's .gitignore excludes
+# by default, so neither this file's real copy nor the token it points to
+# ever end up version-controlled.
+
+[fastmail]
+# Fastmail's JMAP session URL is the same for every account.
+jmap_session_url = "https://api.fastmail.com/jmap/session"
+# Path to a file containing ONLY the scoped API bearer token, mode 0600.
+# Create the token in Fastmail Settings -> Privacy & Security -> Integrations.
+api_token_file = "~/.config/imail/fastmail_token"
+
+[whitelist]
+# The Fastmail Label/keyword FETCHING treats as the Whitelist.
+label = "imail"
