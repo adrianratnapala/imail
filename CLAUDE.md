@@ -12,8 +12,8 @@ clauses:
   Definitions capture the intuitive essence of a concept, not every edge
   case; precision belongs in requirements, not definitions.
 - `> REQ: <short propositional sentence>` — a testable commitment the
-  project makes. Each REQ should eventually be checkable by test, code
-  review, or inspection; if it can't be, it's written wrong.
+  project makes, checkable by test. If a commitment can't be tested, it
+  isn't a REQ — fold it into the surrounding prose instead.
 
 Prose carries the explanation, context, and structure around these clauses
 — a document that's just a list of DEF/REQ clauses is unreadable. Reserve
@@ -21,6 +21,24 @@ DEF for project-specific vocabulary, not industry-standard terms that don't
 need redefining. Reserve REQ for genuinely load-bearing, testable
 commitments, not every incidental detail. End such documents with an
 appendix indexing all DEF/REQ clauses, for scannability.
+
+Write a REQ's body in Gherkin-like Given/When/Then steps — not strict
+Gherkin, just the same behaviour-driven shape — rather than free prose,
+since that's what makes "checkable by test" concrete rather than aspirational.
+When a REQ corresponds to exactly one automated test, keep the header a
+short prose sentence, but phrase it so the test's name can be mechanically
+derived from it: lowercase the sentence, join words with underscores,
+strip punctuation, and prepend `test_` — e.g. `> REQ: Get email returns
+record.` names `test_get_email_returns_record`. An inline `code span`
+naming a literal identifier (a JMAP property name, say) keeps its exact
+source casing rather than being lowercased, e.g. `> REQ: Query whitelisted
+ids sends \`hasKeyword\` filter and returns ids.` names
+`test_query_whitelisted_ids_sends_hasKeyword_filter_and_returns_ids`. This
+keeps the header readable prose while still pointing unambiguously at the
+one test that verifies it, in either direction, with a grep. A REQ
+covering several closely-related behaviours that are each verified by
+their own separate test should be split into one REQ per test rather than
+forced into a many-to-one mapping.
 
 ## Capitalization of defined terms
 

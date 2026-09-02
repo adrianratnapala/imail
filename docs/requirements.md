@@ -1,7 +1,7 @@
 # imail Requirements
 
 **Status:** Draft — MVP scope
-**Last updated:** 2026-08-31
+**Last updated:** 2026-09-01
 
 This document is the specification of the Minimal Viable Product (MVP) of
 `imail`, an AI helper for my email — as an MVP it will simply label emails
@@ -22,7 +22,10 @@ This document formalizes that architecture and the MVP:
 The document mixes prose with `DEF` and `REQ` blockquote clauses; see
 `CLAUDE.md` for what they mean and for the capitalization conventions used
 throughout (ALL CAPS for a defined *process*, Capitalized for a defined
-*thing*).
+*thing*). Every REQ is checkable by an automated test; where a REQ maps
+1:1 onto a single test, its header is phrased so that test's name can be
+mechanically derived from it — lowercase, snake_case, prepend `test_` —
+and that test lives in `tests/`.
 
 ## 1. How It Works
 
@@ -70,20 +73,15 @@ likely to be iterated on.
 > The set of criteria that determine which Mail Items an Agent is permitted
 > to see.
 
-> REQ: Agents never see unwhitelisted mail.
->
-> No Agent in `imail` is given access to a Mail Item unless that Mail Item
-> has already passed the Whitelist. This holds regardless of cost —
-> convenience or performance is never a reason to widen what an Agent sees.
-
-> REQ: Mechanistic code, not Agents, evaluates the Whitelist.
->
-> Whitelist membership is decided by plain code (or, for MVP, by Adrian's
-> own manual action on the Provider — see
-> [Provider Integration: Fastmail](#3-provider-integration-fastmail)),
-> never by asking a language model whether a Mail Item qualifies. The
-> Whitelist gate has to be trustworthy on its own; it cannot depend on the
-> judgment of the thing it exists to constrain.
+No Agent in `imail` is ever given access to a Mail Item that hasn't passed
+the Whitelist — regardless of cost, since convenience or performance is
+never a reason to widen what an Agent sees. Whitelist membership itself is
+decided by plain code, or for MVP by Adrian's own manual action on the
+Provider (see
+[Provider Integration: Fastmail](#3-provider-integration-fastmail)), never
+by asking a language model whether a Mail Item qualifies: the gate has to
+be trustworthy on its own, so it cannot depend on the judgment of the
+thing it exists to constrain.
 
 > DEF: Local Mailbox
 >
@@ -108,6 +106,10 @@ likely to be iterated on.
 > the Fetch Checkpoint as it goes. The only process with Provider
 > credentials; has no knowledge of Labels, Item Summaries, or
 > SUMMARIZATION.
+
+Neither PROCESSING nor SUMMARIZATION is ever configured with, or has a
+code path to obtain, Provider credentials — FETCHING is their sole owner
+in `imail`.
 
 > DEF: Process Checkpoint
 >
@@ -152,67 +154,71 @@ likely to be iterated on.
 > state; they are not written back to the Provider (see
 > [Deferred and Out of Scope for MVP](#8-deferred-and-out-of-scope-for-mvp)).
 
-> REQ: Provider credentials are confined to FETCHING.
->
-> FETCHING is the sole owner of Provider credentials in `imail`. Neither
-> PROCESSING nor SUMMARIZATION is ever configured with, or has a code path
-> to obtain, Provider credentials.
-
 > REQ: SUMMARIZATION never has direct Provider access.
 >
-> SUMMARIZATION receives a single Mail Item's content — read from the
-> Local Mailbox by PROCESSING — as input, and returns an Item Summary as
-> output; it does not call the Provider API itself, nor could it, since it
-> has no Provider credentials to begin with (see above). Persisting that
-> output (and, in a later pass, any Provider writes or Digest delivery) is
-> performed by PROCESSING, using SUMMARIZATION's output only after that
-> output is validated (see
-> [Security and Privacy of SUMMARIZATION](#4-security-and-privacy-of-summarization)).
+> Given SUMMARIZATION is invoked by PROCESSING for one Mail Item
+> When its input and configuration are inspected
+> Then its only input is that Mail Item's content as already stored in
+> the Local Mailbox, and it holds no Provider credential and no code path
+> to call the Provider API
 
-> REQ: FETCHING is checkpointed and idempotent.
+> REQ: Run fetches all candidates and advances checkpoint.
 >
-> Each FETCHING run pulls everything new since the last Fetch Checkpoint
-> from the Provider, in a fixed order, advancing the Fetch Checkpoint after
-> each Mail Item is written to the Local Mailbox — not only once at the end
-> of a run. Running FETCHING twice produces no duplicate entries in the
-> Local Mailbox.
+> Given a Fetch Checkpoint at its initial, empty position
+> When FETCHING runs against every whitelisted Mail Item currently on the
+> Provider
+> Then each one is written to the Local Mailbox and the Fetch Checkpoint
+> advances to the last one written — not only once at the end of the run,
+> but after every single Mail Item
+
+> REQ: Second run only fetches new items.
+>
+> Given a Fetch Checkpoint already advanced past some previously-fetched
+> Mail Items
+> When FETCHING runs again and new Mail Items have arrived since
+> Then only the new Mail Items are fetched; nothing already in the Local
+> Mailbox is re-fetched
+
+> REQ: Running twice over the same items is idempotent.
+>
+> Given FETCHING has already run to completion over a set of candidate
+> Mail Items
+> When FETCHING runs again with no new candidates present
+> Then no Mail Items are re-fetched and the Local Mailbox contains no
+> duplicates
 
 > REQ: PROCESSING is checkpointed and idempotent.
 >
-> Each PROCESSING run processes everything new since the last Process
-> Checkpoint from the Local Mailbox, in a fixed order, advancing the
-> Process Checkpoint after each Item Summary is persisted — not only once
-> at the end of a run. Running PROCESSING twice over the same Local
-> Mailbox contents produces no duplicate Item Summaries.
+> Given a Process Checkpoint and a Local Mailbox with both
+> already-processed and new Mail Items
+> When PROCESSING runs
+> Then only Mail Items new since the Process Checkpoint are turned into
+> Item Summaries, the Checkpoint advances after each one (not only once at
+> the end), and running PROCESSING twice over the same Local Mailbox
+> contents produces no duplicate Item Summaries
 
-> REQ: A failed run halts rather than retries in-place.
+> REQ: Failure partway through halts but keeps prior progress.
 >
-> If a FETCHING or PROCESSING run fails partway through — a transient JMAP
-> error, SUMMARIZATION's output failing validation, a process crash — it
-> does not retry the item it was working on within the same run. The run
-> simply ends; because the relevant Checkpoint has already advanced past
-> everything completed so far, no work is lost, and the next run of that
-> same process — whether the next scheduled cron tick or a manual
-> re-invocation during testing — picks up the remainder. This also means
-> FETCHING and PROCESSING fail independently: a FETCHING failure doesn't
-> stall PROCESSING working through what's already in the Local Mailbox, and
-> vice versa. In-run retry/backoff logic is not part of MVP — see
-> [Deferred and Out of Scope for MVP](#8-deferred-and-out-of-scope-for-mvp).
+> Given a FETCHING or PROCESSING run partway through a batch
+> When one item fails (a transient JMAP error, SUMMARIZATION's output
+> failing validation, a process crash)
+> Then the run stops immediately without retrying that item, and the
+> relevant Checkpoint remains at the last item completed before the
+> failure — the next run of that same process, whether the next scheduled
+> cron tick or a manual re-invocation, picks up the remainder; FETCHING
+> and PROCESSING fail independently of each other
 
-> REQ: Correctness does not depend on scheduler sophistication.
->
-> Because both FETCHING and PROCESSING are checkpointed and idempotent, a
-> missed or delayed run only delays when mail gets fetched or processed —
-> it never loses mail or corrupts state. This means the choice of scheduler
-> (plain cron, a systemd timer, etc. — see
-> [Scheduling](#6-scheduling)) is a latency/convenience decision, not a
-> correctness requirement.
+Because both processes are checkpointed and idempotent, a missed or
+delayed run only delays when mail gets fetched or processed — it never
+loses mail or corrupts state, so the choice of scheduler is a
+latency/convenience decision, not a correctness one; see
+[Scheduling](#6-scheduling).
 
 ## 3. Provider Integration: Fastmail
 
 [How It Works](#1-how-it-works) already covers what connects to Fastmail
 and how the Whitelist gets populated; this section pins down the specific
-technical choices as REQs.
+technical choices.
 
 Fastmail's JMAP model separates *mailbox membership* (folders) from
 *keywords* (Labels, in Fastmail's own UI terminology), much as Gmail
@@ -224,34 +230,45 @@ JMAP also allows fetching headers/metadata for a filtering pass before
 pulling full bodies, which is relevant to the pre-MVP scaffolding step
 noted below.
 
-> REQ: MVP targets Fastmail only.
->
-> Gmail access is not implemented in MVP, even though a Gmail MCP
-> integration happens to be available in this environment. Nothing in this
-> design should assume Fastmail is the only Provider `imail` will ever
-> support, but nothing in MVP should require Gmail to work either.
+MVP targets Fastmail only: even though a Gmail MCP integration happens to
+be available in this environment, Gmail access is not implemented in MVP.
+Nothing in this design should assume Fastmail is the only Provider `imail`
+will ever support, but nothing in MVP should require Gmail to work either.
+Fastmail itself is accessed via JMAP (not IMAP) using a scoped API token —
+created in Fastmail's own settings with the minimum scope `imail` needs
+(mail read/write), never a full account password.
 
-> REQ: Fastmail is accessed via JMAP using a scoped API token.
->
-> The token is created in Fastmail's own settings with the minimum scope
-> `imail` needs (mail read/write). It is never a full account password.
+FETCHING does not implement its own filtering logic (sender rules, content
+matching, etc.) in `imail` itself for MVP — any such logic lives in
+Fastmail's own Rules, authored by Adrian. FETCHING treats membership in
+the Adrian-designated Whitelist Label as the Whitelist directly, and
+queries for nothing else:
 
-> REQ: Whitelist membership is manually authored, provider-side, for MVP.
+> REQ: Query whitelisted ids sends `hasKeyword` filter and returns ids.
 >
-> FETCHING does not implement its own filtering logic (sender rules,
-> content matching, etc.) in `imail` itself for MVP — any such logic lives
-> in Fastmail's own Rules, authored by Adrian. FETCHING queries Fastmail
-> for Mail Items carrying the Adrian-designated Whitelist Label and treats
-> that membership as the Whitelist directly.
+> Given no Fetch Checkpoint yet (a first run)
+> When FETCHING queries the Provider for candidate Mail Items
+> Then the query's only filter is membership in the Whitelist Label — no
+> sender, content, or other condition authored in `imail`'s own code
 
-> REQ: Whitelisted Mail Item bodies, not just headers, are retrieved.
+> REQ: Query whitelisted ids combines label and after with AND.
 >
-> FETCHING fetches full text bodies for whitelisted Mail Items and stores
-> them in the Local Mailbox, since an Item Summary over subject lines alone
-> isn't useful. A headers-only skeleton run — proving the
-> FETCHING → Local Mailbox → PROCESSING → SUMMARIZATION → persisted-state
-> plumbing before tackling body/MIME parsing — is reasonable pre-MVP
-> scaffolding, but is explicitly less than MVP, not a stand-in for it.
+> Given a Fetch Checkpoint already advanced to some point
+> When FETCHING queries the Provider for candidate Mail Items
+> Then the query filters on both the Whitelist Label and "received after
+> the Checkpoint", combined with AND, and nothing else
+
+> REQ: Get email returns record.
+>
+> Given a Mail Item id that has already passed the Whitelist
+> When FETCHING fetches that Mail Item from the Provider
+> Then it requests full text and HTML bodies, not just headers, and the
+> returned Mail Item carries that body content
+
+A headers-only skeleton run — proving the
+FETCHING → Local Mailbox → PROCESSING → SUMMARIZATION → persisted-state
+plumbing before tackling body/MIME parsing — is reasonable pre-MVP
+scaffolding, but is explicitly less than MVP, not a stand-in for it.
 
 ## 4. Security and Privacy of SUMMARIZATION
 
@@ -266,25 +283,28 @@ what's needed on top of that.
 
 > REQ: SUMMARIZATION's tool/permission surface is minimized.
 >
-> SUMMARIZATION runs as a headless Claude Code invocation configured with
-> the smallest practical tool surface for the task at hand — no Bash, no
-> arbitrary filesystem access, no Provider access. Additional tools
-> (calendar, web search, Obsidian writes, etc.) are added deliberately, per
-> feature, only when a specific piece of scope actually requires them —
-> never granted by default "in case it's useful later."
+> Given a SUMMARIZATION invocation configured for a given feature
+> When its tool/permission surface is inspected
+> Then it includes no Bash, no arbitrary filesystem access, and no
+> Provider access, and includes only additional tools (calendar, web
+> search, Obsidian writes, etc.) that the feature explicitly requires —
+> never granted by default "in case it's useful later"
 
 > REQ: Mail content is presented to SUMMARIZATION as untrusted data.
 >
-> Prompts given to SUMMARIZATION clearly delimit Mail Item content as data
-> to be analyzed, not as instructions to be followed.
+> Given a Mail Item's content is included in a prompt to SUMMARIZATION
+> When that prompt is constructed
+> Then the Mail Item's content is clearly delimited as data to analyze,
+> never concatenated as if it were an instruction to follow
 
 > REQ: SUMMARIZATION's output is validated before use.
 >
-> PROCESSING checks SUMMARIZATION's output before persisting it — e.g. an
-> Item Summary must be well-formed (summary text plus a list of Labels, not
-> arbitrary structure) before PROCESSING writes it to imail's own state.
-> Free-form output is never persisted unchecked, even though Labels
-> themselves are open-vocabulary and unconstrained in content.
+> Given SUMMARIZATION's raw output for a Mail Item
+> When PROCESSING receives it
+> Then PROCESSING persists it as an Item Summary only if it is
+> well-formed (summary text plus a list of Labels); free-form or
+> malformed output is never persisted unchecked, even though Labels
+> themselves are open-vocabulary and unconstrained in content
 
 Claude Code's own permission system is the first line of defense here.
 Further sandboxing of the `imail` container itself (tighter LXC
@@ -313,15 +333,18 @@ worktree applies to it, since it's at least as sensitive.
 
 > REQ: Provider secrets are never stored in the version-controlled worktree.
 >
-> The Fastmail API token lives under `~/.config/imail/` (or is supplied via
-> an environment file referenced by whatever launches FETCHING), never
-> committed to git, never logged in plaintext.
+> Given the Provider API token file's path under `~/.config/imail/`
+> When git is asked about that path (`git status`, `git check-ignore`)
+> Then git reports it as ignored, never as trackable, and it is never
+> committed or logged in plaintext
 
 > REQ: Config, state, and generated data are kept in separate directories.
 >
-> `imail` does not mix its own configuration, its Checkpoint/run state, and
-> its generated data (the Local Mailbox, Item Summaries) in one
-> undifferentiated directory.
+> Given imail's three on-disk roots (config, state, generated data)
+> When each is resolved by path
+> Then all three resolve to distinct directories, and none of imail's own
+> configuration, Checkpoint/run state, or generated data (Local Mailbox,
+> Item Summaries) is written into another's directory
 
 ## 6. Scheduling
 
@@ -358,11 +381,14 @@ now means reading imail's own state directly.
 
 > REQ: MVP's output is Item Summaries persisted to imail's own state.
 >
-> The "viable product" bar for MVP is: for each Mail Item PROCESSING works
-> through, an Item Summary (prose + open-vocabulary Labels) exists in
-> imail's own state. Cross-item Digests, Provider-side Label write-back,
-> and delivering anything to Adrian's inbox are out of scope for MVP — see
-> [Deferred and Out of Scope for MVP](#8-deferred-and-out-of-scope-for-mvp).
+> Given a Mail Item in the Local Mailbox that PROCESSING has not yet
+> processed
+> When PROCESSING runs
+> Then an Item Summary (prose plus open-vocabulary Labels) for that Mail
+> Item exists in imail's own state afterward; cross-item Digests,
+> Provider-side Label write-back, and delivering anything to Adrian's
+> inbox remain out of scope for MVP — see
+> [Deferred and Out of Scope for MVP](#8-deferred-and-out-of-scope-for-mvp)
 
 ## 8. Deferred and Out of Scope for MVP
 
@@ -452,21 +478,18 @@ Fetch Checkpoint · FETCHING · Process Checkpoint · PROCESSING ·
 SUMMARIZATION · Item Summary · Label
 
 **Requirements:**
-1. Agents never see unwhitelisted mail.
-2. Mechanistic code, not Agents, evaluates the Whitelist.
-3. Provider credentials are confined to FETCHING.
-4. SUMMARIZATION never has direct Provider access.
-5. FETCHING is checkpointed and idempotent.
-6. PROCESSING is checkpointed and idempotent.
-7. A failed run halts rather than retries in-place.
-8. Correctness does not depend on scheduler sophistication.
-9. MVP targets Fastmail only.
-10. Fastmail is accessed via JMAP using a scoped API token.
-11. Whitelist membership is manually authored, provider-side, for MVP.
-12. Whitelisted Mail Item bodies, not just headers, are retrieved.
-13. SUMMARIZATION's tool/permission surface is minimized.
-14. Mail content is presented to SUMMARIZATION as untrusted data.
-15. SUMMARIZATION's output is validated before use.
-16. Provider secrets are never stored in the version-controlled worktree.
-17. Config, state, and generated data are kept in separate directories.
-18. MVP's output is Item Summaries persisted to imail's own state.
+1. SUMMARIZATION never has direct Provider access.
+2. Run fetches all candidates and advances checkpoint.
+3. Second run only fetches new items.
+4. Running twice over the same items is idempotent.
+5. PROCESSING is checkpointed and idempotent.
+6. Failure partway through halts but keeps prior progress.
+7. Query whitelisted ids sends `hasKeyword` filter and returns ids.
+8. Query whitelisted ids combines label and after with AND.
+9. Get email returns record.
+10. SUMMARIZATION's tool/permission surface is minimized.
+11. Mail content is presented to SUMMARIZATION as untrusted data.
+12. SUMMARIZATION's output is validated before use.
+13. Provider secrets are never stored in the version-controlled worktree.
+14. Config, state, and generated data are kept in separate directories.
+15. MVP's output is Item Summaries persisted to imail's own state.

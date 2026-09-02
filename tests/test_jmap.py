@@ -70,9 +70,12 @@ def test_query_whitelisted_ids_combines_label_and_after_with_and():
 
 
 def test_get_email_returns_record():
+    captured: dict[str, bytes] = {}
+
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/session":
             return httpx.Response(200, json=SESSION)
+        captured["body"] = request.read()
         return httpx.Response(
             200,
             json={
@@ -93,3 +96,8 @@ def test_get_email_returns_record():
     assert record.id == "1"
     assert record.received_at == "2026-08-01T00:00:00Z"
     assert record.raw["subject"] == "hi"
+    call = json.loads(captured["body"])["methodCalls"][0]
+    assert call[1]["fetchTextBodyValues"] is True
+    assert call[1]["fetchHTMLBodyValues"] is True
+    assert "textBody" in call[1]["properties"]
+    assert "htmlBody" in call[1]["properties"]
