@@ -1,7 +1,7 @@
 # imail Requirements
 
 **Status:** Draft — MVP scope
-**Last updated:** 2026-09-01
+**Last updated:** 2026-09-03
 
 This document is the specification of the Minimal Viable Product (MVP) of
 `imail`, an AI helper for my email — as an MVP it will simply label emails
@@ -44,11 +44,13 @@ In outline, the `imail` MVP pipeline works as follows:
   the Provider; its only input is a single Mail Item already sitting in
   the Local Mailbox.
 
-FETCHING and PROCESSING are independently run and independently
-checkpointed: each can be re-run without redoing or losing work.
-PROCESSING in particular can run entirely offline, replaying against a
-fixed Local Mailbox — which matters for testing, since it's the stage most
-likely to be iterated on.
+FETCHING and PROCESSING are independently run, and each can be re-run
+without redoing or losing work — FETCHING via its Fetch Checkpoint,
+PROCESSING by memoizing on Item Summary existence (see
+[Formal Pipeline and Definitions](#2-formal-pipeline-and-definitions) for
+why the two use different mechanisms). PROCESSING in particular can run
+entirely offline, replaying against a fixed Local Mailbox — which matters
+for testing, since it's the stage most likely to be iterated on.
 
 ## 2. Formal Pipeline and Definitions
 
@@ -111,20 +113,22 @@ Neither PROCESSING nor SUMMARIZATION is ever configured with, or has a
 code path to obtain, Provider credentials — FETCHING is their sole owner
 in `imail`.
 
-> DEF: Process Checkpoint
->
-> A marker, persisted between PROCESSING runs, recording how far into the
-> Local Mailbox's contents PROCESSING has already turned into Item
-> Summaries.
-
 > DEF: PROCESSING
 >
 > The mechanistic process that walks the Local Mailbox, invokes
-> SUMMARIZATION once per Mail Item, validates its output, and persists the
-> result as an Item Summary, advancing the Process Checkpoint as it goes.
-> Has no Provider access of its own — operates entirely against the Local
-> Mailbox, which is what makes it possible to run offline against fixed
-> test data.
+> SUMMARIZATION once per Mail Item lacking an Item Summary, validates its
+> output, and persists the result as an Item Summary. Has no Provider
+> access of its own — operates entirely against the Local Mailbox, which
+> is what makes it possible to run offline against fixed test data.
+
+Unlike FETCHING, PROCESSING keeps no separate persisted marker of its own
+progress: the existence of an Item Summary for a Mail Item *is* the record
+that it's been processed, so PROCESSING is **memoized** rather than
+checkpointed. This works because re-deriving "what's left to do" costs
+nothing more than listing two local directories — the Local Mailbox and
+the Item Summary store. FETCHING can't use the same trick: re-deriving its
+progress would mean re-querying the Provider, which is exactly what the
+Fetch Checkpoint exists to avoid.
 
 > DEF: SUMMARIZATION
 >
@@ -187,32 +191,41 @@ in `imail`.
 > Then no Mail Items are re-fetched and the Local Mailbox contains no
 > duplicates
 
-> REQ: PROCESSING is checkpointed and idempotent.
+> REQ: PROCESSING is memoized and idempotent.
 >
-> Given a Process Checkpoint and a Local Mailbox with both
-> already-processed and new Mail Items
+> Given a Local Mailbox containing both Mail Items that already have an
+> Item Summary and Mail Items that don't
 > When PROCESSING runs
-> Then only Mail Items new since the Process Checkpoint are turned into
-> Item Summaries, the Checkpoint advances after each one (not only once at
-> the end), and running PROCESSING twice over the same Local Mailbox
-> contents produces no duplicate Item Summaries
+> Then SUMMARIZATION is invoked only for Mail Items lacking an Item
+> Summary, a new Item Summary is persisted for each, and running
+> PROCESSING twice over the same Local Mailbox contents invokes
+> SUMMARIZATION no further times and produces no duplicate Item Summaries
 
 > REQ: Failure partway through halts but keeps prior progress.
 >
-> Given a FETCHING or PROCESSING run partway through a batch
-> When one item fails (a transient JMAP error, SUMMARIZATION's output
-> failing validation, a process crash)
+> Given a FETCHING run partway through a batch
+> When one Mail Item fails (a transient JMAP error, a process crash)
 > Then the run stops immediately without retrying that item, and the
-> relevant Checkpoint remains at the last item completed before the
-> failure — the next run of that same process, whether the next scheduled
-> cron tick or a manual re-invocation, picks up the remainder; FETCHING
-> and PROCESSING fail independently of each other
+> Fetch Checkpoint remains at the last item completed before the failure —
+> the next run, whether the next scheduled cron tick or a manual
+> re-invocation, picks up the remainder
 
-Because both processes are checkpointed and idempotent, a missed or
-delayed run only delays when mail gets fetched or processed — it never
-loses mail or corrupts state, so the choice of scheduler is a
-latency/convenience decision, not a correctness one; see
-[Scheduling](#6-scheduling).
+> REQ: A failed PROCESSING run leaves the rest of the batch simply unsummarized.
+>
+> Given a PROCESSING run partway through a batch
+> When one Mail Item fails (SUMMARIZATION's output failing validation, a
+> process crash)
+> Then the run stops immediately without retrying that item; the Mail
+> Items not yet reached have no Item Summary, exactly as if PROCESSING
+> hadn't gotten to them yet, so the next run's memoization naturally picks
+> them up with no separate recovery step needed
+
+FETCHING and PROCESSING fail independently of each other, regardless of
+which mechanism — Checkpoint or memoization — each relies on to resume.
+Because both processes are idempotent, a missed or delayed run only
+delays when mail gets fetched or processed — it never loses mail or
+corrupts state, so the choice of scheduler is a latency/convenience
+decision, not a correctness one; see [Scheduling](#6-scheduling).
 
 ## 3. Provider Integration: Fastmail
 
@@ -323,7 +336,7 @@ never version-controlled by accident.
 | Directory | Contents |
 |---|---|
 | `~/.config/imail/` | Non-secret configuration (which Fastmail Label counts as the Whitelist) and the Fastmail API token, kept in a restricted-permission file separate from the rest of config |
-| `~/.local/state/imail/` | The Fetch Checkpoint and Process Checkpoint, and other run bookkeeping/logs |
+| `~/.local/state/imail/` | The Fetch Checkpoint, and other run bookkeeping/logs — PROCESSING keeps no state of its own here, since it memoizes on the Item Summaries already in `~/.local/share/imail/` |
 | `~/.local/share/imail/` | Generated data — the Local Mailbox (a permanent local mirror of whitelisted Mail Items' headers and bodies), and Item Summaries (prose + Labels) for MVP; later, Digests |
 
 The Local Mailbox is worth calling out specifically: unlike Item Summaries,
@@ -351,14 +364,15 @@ worktree applies to it, since it's at least as sensitive.
 FETCHING and PROCESSING each run as separate **laptop cron jobs** — the
 `imail` container runs on Adrian's laptop, not in a persistent hosted
 environment, so both have to tolerate the laptop being asleep or off for
-stretches. Per the checkpoint requirements in
+stretches. Per the resumability requirements in
 [Formal Pipeline and Definitions](#2-formal-pipeline-and-definitions),
 this is purely a latency concern, not a correctness one: plain cron is
 sufficient for MVP, since a missed tick on either process is simply caught
 up on its next run, with no special catch-up logic needed. Because the two
-are independently checkpointed, their schedules don't need to be
-coordinated precisely — PROCESSING just works through whatever is
-currently in the Local Mailbox, whether or not FETCHING has run recently.
+resume independently of each other — FETCHING from its Fetch Checkpoint,
+PROCESSING by memoization — their schedules don't need to be coordinated
+precisely: PROCESSING just works through whatever is currently in the
+Local Mailbox, whether or not FETCHING has run recently.
 A systemd user timer with `Persistent=true` (or anacron) would reduce the
 delay after a long sleep, but that's a tuning decision for later — plain
 cron, as two separate entries, is the MVP choice.
@@ -422,8 +436,9 @@ decided:
   e.g. Fastmail's Thread ID — alongside Label-based clustering to keep
   threads coherent. Noted here so it isn't lost; not solved by MVP.
 - **In-run retry/backoff for transient failures.** MVP relies entirely on
-  per-item Checkpoint advancement plus the next run — scheduled or manual
-  — to recover from any failure (see the halt-rather-than-retry REQ in
+  per-item resumability — FETCHING's Checkpoint, PROCESSING's memoization
+  — plus the next run — scheduled or manual — to recover from any failure
+  (see the halt-on-failure REQs in
   [Formal Pipeline and Definitions](#2-formal-pipeline-and-definitions)).
   During manual testing, "retry" just means Adrian re-running the relevant
   process by hand. Explicit automated retry/backoff logic is likely future
@@ -469,27 +484,31 @@ these are things MVP does need answers to, just not yet decided:
 - The exact mechanism for scoping SUMMARIZATION's tool permissions in a
   headless Claude Code invocation (which CLI flags/config).
 - The on-disk format/schema for the Local Mailbox and for Item Summaries
-  (e.g. one file per Mail Item vs. a single indexed store).
+  (e.g. one file per Mail Item vs. a single indexed store). For Item
+  Summaries specifically, whatever format is chosen needs to support an
+  efficient "does this Mail Item already have a Summary" check, since
+  PROCESSING's memoization depends on it.
 
 ## Appendix: Index of Definitions and Requirements
 
 **Definitions:** Mail Item · Provider · Agent · Whitelist · Local Mailbox ·
-Fetch Checkpoint · FETCHING · Process Checkpoint · PROCESSING ·
-SUMMARIZATION · Item Summary · Label
+Fetch Checkpoint · FETCHING · PROCESSING · SUMMARIZATION · Item Summary ·
+Label
 
 **Requirements:**
 1. SUMMARIZATION never has direct Provider access.
 2. Run fetches all candidates and advances checkpoint.
 3. Second run only fetches new items.
 4. Running twice over the same items is idempotent.
-5. PROCESSING is checkpointed and idempotent.
+5. PROCESSING is memoized and idempotent.
 6. Failure partway through halts but keeps prior progress.
-7. Query whitelisted ids sends `hasKeyword` filter and returns ids.
-8. Query whitelisted ids combines label and after with AND.
-9. Get email returns record.
-10. SUMMARIZATION's tool/permission surface is minimized.
-11. Mail content is presented to SUMMARIZATION as untrusted data.
-12. SUMMARIZATION's output is validated before use.
-13. Provider secrets are never stored in the version-controlled worktree.
-14. Config, state, and generated data are kept in separate directories.
-15. MVP's output is Item Summaries persisted to imail's own state.
+7. A failed PROCESSING run leaves the rest of the batch simply unsummarized.
+8. Query whitelisted ids sends `hasKeyword` filter and returns ids.
+9. Query whitelisted ids combines label and after with AND.
+10. Get email returns record.
+11. SUMMARIZATION's tool/permission surface is minimized.
+12. Mail content is presented to SUMMARIZATION as untrusted data.
+13. SUMMARIZATION's output is validated before use.
+14. Provider secrets are never stored in the version-controlled worktree.
+15. Config, state, and generated data are kept in separate directories.
+16. MVP's output is Item Summaries persisted to imail's own state.
