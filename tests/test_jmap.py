@@ -13,15 +13,14 @@ SESSION = {
 
 def make_client(handler) -> JMAPClient:
     http = httpx.Client(transport=httpx.MockTransport(handler))
-    return JMAPClient(session_url="https://jmap.example.test/session", token="t", http=http)
+    return JMAPClient.connect(session_url="https://jmap.example.test/session", token="t", http=http)
 
 
-def test_discover_reads_api_url_and_account_id():
+def test_connect_reads_api_url_and_account_id():
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json=SESSION)
 
     client = make_client(handler)
-    client.discover()
 
     assert client._api_url == SESSION["apiUrl"]
     assert client._account_id == "u1"
@@ -39,7 +38,6 @@ def test_query_whitelisted_ids_sends_hasKeyword_filter_and_returns_ids():
         )
 
     client = make_client(handler)
-    client.discover()
     ids = client.query_label(label="imail", checkpoint=FetchCheckpoint())
 
     assert ids == ["1", "2"]
@@ -57,7 +55,6 @@ def test_query_whitelisted_ids_combines_label_and_after_with_and():
         return httpx.Response(200, json={"methodResponses": [["Email/query", {"ids": []}, "q"]]})
 
     client = make_client(handler)
-    client.discover()
     client.query_label(label="imail", checkpoint=FetchCheckpoint("2026-08-01T00:00:00Z"))
 
     call = json.loads(captured["body"])["methodCalls"][0]
@@ -91,7 +88,6 @@ def test_get_email_returns_record():
         )
 
     client = make_client(handler)
-    client.discover()
     record = client.get_email("1")
 
     assert record.id == "1"

@@ -56,36 +56,39 @@ class JMAPClientProtocol(Protocol):
 class JMAPClient:
     """Talks to a real JMAP server over HTTP.
 
-    `http` is injectable so tests (and, later, a local mock/self-hosted
-    JMAP server) can swap out the transport without touching real Fastmail.
+    Construct via `JMAPClient.connect()`, not `JMAPClient(...)` directly --
+    that's what guarantees `_api_url`/`_account_id` are always real values
+    on any instance you hold, rather than Optional fields every caller has
+    to check. `http` is injectable so tests (and, later, a local
+    mock/self-hosted JMAP server) can swap out the transport without
+    touching real Fastmail.
     """
 
-    # AR: Instead of __init__ and discover, have  factory that effectively
-    # AR: does both steps.  It should be a classmethod.  The important
-    # AR: difference is that it never constructs na invalid boject
-    # AR: for example _api_url an, _account_id will never be None 
-    # AR: (and the type annotation should say so)
-
-    def __init__(self, session_url: str, token: str, http: httpx.Client | None = None):
+    def __init__(self, session_url: str, api_url: str, account_id: str, http: httpx.Client):
         self._session_url = session_url
-        self._http = http or httpx.Client(
+        self._api_url = api_url
+        self._account_id = account_id
+        self._http = http
+
+    @classmethod
+    def connect(
+        cls, session_url: str, token: str, http: httpx.Client | None = None
+    ) -> "JMAPClient":
+        """Discovers the JMAP Session and returns a ready-to-use client."""
+        http = http or httpx.Client(
             headers={"Authorization": f"Bearer {token}"}, timeout=30.0
         )
-        self._api_url: str | None = None
-        self._account_id: str | None = None
-
-    def discover(self) -> None:
-        """Fetches the JMAP Session object to learn the API URL and account id."""
-        resp = self._http.get(self._session_url)
+        resp = http.get(session_url)
         resp.raise_for_status()
         session = resp.json()
-        self._api_url = session["apiUrl"]
-        self._account_id = session["primaryAccounts"][MAIL_CAPABILITY]
-
+        return cls(
+            session_url=session_url,
+            api_url=session["apiUrl"],
+            account_id=session["primaryAccounts"][MAIL_CAPABILITY],
+            http=http,
+        )
 
     def _call(self, method_calls: list[list[Any]]) -> list[Any]:
-        if self._api_url is None:
-            raise RuntimeError("discover() must be called before making JMAP requests")
         request = {
             "using": [CORE_CAPABILITY, MAIL_CAPABILITY],
             "methodCalls": method_calls,
@@ -102,6 +105,13 @@ class JMAPClient:
         checkpoint boundary could in principle be mishandled. A protocol-
         correct fix is JMAP's own Email/queryChanges + queryState
         mechanism; left for later, see docs/requirements.md Open Questions.
+
+        This method trusts the server's declared `sort` to actually be
+        honored -- it doesn't re-sort or verify the returned ids itself.
+        That trust isn't unchecked, though: checkpoint.advance() raises if
+        a fetched item's receivedAt would move the watermark backwards,
+        catching a violation as it happens instead of silently corrupting
+        resume state.
         """
         after = checkpoint.jmap_after()
         conditions: list[dict[str, Any]] = [{"hasKeyword": label}]
@@ -113,9 +123,6 @@ class JMAPClient:
             else {"operator": "AND", "conditions": conditions}
         )
         call = [
-            # AR: JMAP does not allow getting emails bodies 
-            # AR: in response to a query? You only ever get Ids
-            # AR: that you then Email/get?
             "Email/query",
             {
                 "accountId": self._account_id,
@@ -124,11 +131,6 @@ class JMAPClient:
             },
             "q",
         ]
-        # AR: does this function guarantee sorted output?
-        # AR: in which case we should not trust the result of the call
-        # AR: we should sort explicitly, even though we expecte
-        # AR: alreay-sorted input. Or else we should check the
-        # AR: input
         [_, response, _] = self._call([call])[0]
         return response["ids"]
 

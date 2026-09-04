@@ -52,8 +52,7 @@ def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     try:
         config = load_config()
-        client = JMAPClient(session_url=config.jmap_session_url, token=config.token)
-        client.discover()
+        client = JMAPClient.connect(session_url=config.jmap_session_url, token=config.token)
         result = run(client, label=config.whitelist_label)
     except Exception:
         logger.exception("FETCHING failed")
