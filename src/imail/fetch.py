@@ -14,7 +14,7 @@ import logging
 from dataclasses import dataclass
 from pathlib import Path
 
-from imail.checkpoint import load_checkpoint, save_checkpoint
+from imail.checkpoint import advance, load_checkpoint, save_checkpoint
 from imail.config import load_config
 from imail.jmap import JMAPClient, JMAPClientProtocol
 from imail.local_mailbox import write_mail_item
@@ -24,7 +24,6 @@ logger = logging.getLogger("imail.fetch")
 
 @dataclass(frozen=True)
 class FetchResult:
-    candidates: int
     fetched: int
 
 
@@ -37,15 +36,16 @@ def run(client: JMAPClientProtocol, label: str, mailbox_dir: Path | None = None)
     (scheduled or manual) picks up from there.
     """
     checkpoint = load_checkpoint()
-    ids = client.query_whitelisted_ids(label=label, after=checkpoint.last_received_at)
+    ids = client.query_label(label=label, checkpoint=checkpoint)
     fetched = 0
     for email_id in ids:
         item = client.get_email(email_id)
         write_mail_item(item, directory=mailbox_dir)
-        checkpoint = checkpoint.advance(received_at=item.received_at, email_id=item.id)
+        checkpoint = advance(checkpoint, item)
         save_checkpoint(checkpoint)
         fetched += 1
-    return FetchResult(candidates=len(ids), fetched=fetched)
+        print(f"  [{fetched}/{len(ids)}] {item.raw.get('subject', '(no subject)')}")
+    return FetchResult(fetched=fetched)
 
 
 def main() -> int:
@@ -56,13 +56,9 @@ def main() -> int:
         client.discover()
         result = run(client, label=config.whitelist_label)
     except Exception:
-        logger.exception("FETCHING run failed")
+        logger.exception("FETCHING failed")
         return 1
-    logger.info(
-        "FETCHING run complete: fetched %d/%d candidate Mail Items",
-        result.fetched,
-        result.candidates,
-    )
+    logger.info("FETCHING complete: fetched %d Mail Items", result.fetched)
     return 0
 
 

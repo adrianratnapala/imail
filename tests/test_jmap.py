@@ -2,6 +2,7 @@ import json
 
 import httpx
 
+from imail.checkpoint import FetchCheckpoint
 from imail.jmap import JMAPClient
 
 SESSION = {
@@ -39,7 +40,7 @@ def test_query_whitelisted_ids_sends_hasKeyword_filter_and_returns_ids():
 
     client = make_client(handler)
     client.discover()
-    ids = client.query_whitelisted_ids(label="imail", after=None)
+    ids = client.query_label(label="imail", checkpoint=FetchCheckpoint())
 
     assert ids == ["1", "2"]
     call = json.loads(captured["body"])["methodCalls"][0]
@@ -57,7 +58,7 @@ def test_query_whitelisted_ids_combines_label_and_after_with_and():
 
     client = make_client(handler)
     client.discover()
-    client.query_whitelisted_ids(label="imail", after="2026-08-01T00:00:00Z")
+    client.query_label(label="imail", checkpoint=FetchCheckpoint("2026-08-01T00:00:00Z"))
 
     call = json.loads(captured["body"])["methodCalls"][0]
     assert call[1]["filter"] == {
