@@ -1,6 +1,7 @@
 import json
 
 import httpx
+import pytest
 
 from imail.checkpoint import FetchCheckpoint
 from imail.jmap import JMAPClient
@@ -26,13 +27,21 @@ def test_connect_reads_api_url_and_account_id():
     assert client._account_id == "u1"
 
 
-def test_query_whitelisted_ids_sends_hasKeyword_filter_and_returns_ids():
-    captured: dict[str, bytes] = {}
+def mailbox_query_response(ids: list[str]) -> httpx.Response:
+    return httpx.Response(200, json={"methodResponses": [["Mailbox/query", {"ids": ids}, "m"]]})
+
+
+def test_query_label_resolves_mailbox_name_and_sends_inMailbox_filter():
+    bodies: list[bytes] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/session":
             return httpx.Response(200, json=SESSION)
-        captured["body"] = request.read()
+        body = request.read()
+        bodies.append(body)
+        method = json.loads(body)["methodCalls"][0][0]
+        if method == "Mailbox/query":
+            return mailbox_query_response(["P3J6T"])
         return httpx.Response(
             200, json={"methodResponses": [["Email/query", {"ids": ["1", "2"]}, "q"]]}
         )
@@ -41,30 +50,47 @@ def test_query_whitelisted_ids_sends_hasKeyword_filter_and_returns_ids():
     ids = client.query_label(label="imail", checkpoint=FetchCheckpoint())
 
     assert ids == ["1", "2"]
-    call = json.loads(captured["body"])["methodCalls"][0]
-    assert call[1]["filter"] == {"hasKeyword": "imail"}
+    mailbox_call = json.loads(bodies[0])["methodCalls"][0]
+    assert mailbox_call[1]["filter"] == {"name": "imail"}
+    email_call = json.loads(bodies[1])["methodCalls"][0]
+    assert email_call[1]["filter"] == {"inMailbox": "P3J6T"}
 
 
-def test_query_whitelisted_ids_combines_label_and_after_with_and():
-    captured: dict[str, bytes] = {}
+def test_query_label_combines_inMailbox_and_after_with_and():
+    bodies: list[bytes] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/session":
             return httpx.Response(200, json=SESSION)
-        captured["body"] = request.read()
+        body = request.read()
+        bodies.append(body)
+        method = json.loads(body)["methodCalls"][0][0]
+        if method == "Mailbox/query":
+            return mailbox_query_response(["P3J6T"])
         return httpx.Response(200, json={"methodResponses": [["Email/query", {"ids": []}, "q"]]})
 
     client = make_client(handler)
     client.query_label(label="imail", checkpoint=FetchCheckpoint("2026-08-01T00:00:00Z"))
 
-    call = json.loads(captured["body"])["methodCalls"][0]
-    assert call[1]["filter"] == {
+    email_call = json.loads(bodies[1])["methodCalls"][0]
+    assert email_call[1]["filter"] == {
         "operator": "AND",
         "conditions": [
-            {"hasKeyword": "imail"},
+            {"inMailbox": "P3J6T"},
             {"after": "2026-08-01T00:00:00Z"},
         ],
     }
+
+
+def test_query_label_raises_if_mailbox_name_is_ambiguous_or_missing():
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/session":
+            return httpx.Response(200, json=SESSION)
+        return mailbox_query_response([])
+
+    client = make_client(handler)
+    with pytest.raises(ValueError):
+        client.query_label(label="imail", checkpoint=FetchCheckpoint())
 
 
 def test_get_email_returns_record():

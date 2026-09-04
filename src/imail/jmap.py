@@ -10,6 +10,7 @@ gap before this touches real Fastmail.
 """
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -17,6 +18,8 @@ import httpx
 
 if TYPE_CHECKING:
     from imail.checkpoint import FetchCheckpoint
+
+logger = logging.getLogger("imail.jmap")
 
 MAIL_CAPABILITY = "urn:ietf:params:jmap:mail"
 CORE_CAPABILITY = "urn:ietf:params:jmap:core"
@@ -93,9 +96,33 @@ class JMAPClient:
             "using": [CORE_CAPABILITY, MAIL_CAPABILITY],
             "methodCalls": method_calls,
         }
+        logger.debug("JMAP request: %s", request)
         resp = self._http.post(self._api_url, json=request)
         resp.raise_for_status()
-        return resp.json()["methodResponses"]
+        response = resp.json()
+        logger.debug("JMAP response: %s", response)
+        return response["methodResponses"]
+
+    def _resolve_mailbox_id(self, name: str) -> str:
+        """The JMAP Mailbox id for a Fastmail folder/Label by its display name.
+
+        Fastmail's Labels UI mode displays Mailbox membership as label
+        chips, but under JMAP a Label is still backed by a real Mailbox --
+        `hasKeyword` never finds it, `inMailbox` does, but that needs the
+        Mailbox's id, not its human-readable name. This resolves that name
+        to an id via Mailbox/query, whose `name` filter is an exact match
+        per RFC 8621.
+        """
+        call = [
+            "Mailbox/query",
+            {"accountId": self._account_id, "filter": {"name": name}},
+            "m",
+        ]
+        [_, response, _] = self._call([call])[0]
+        ids = response["ids"]
+        if len(ids) != 1:
+            raise ValueError(f"Expected exactly one Mailbox named {name!r}, found {len(ids)}")
+        return ids[0]
 
     def query_label(self, label: str, checkpoint: FetchCheckpoint) -> list[str]:
         """Mail Item ids carrying `label`, received after the checkpoint, oldest first.
@@ -113,8 +140,9 @@ class JMAPClient:
         catching a violation as it happens instead of silently corrupting
         resume state.
         """
+        mailbox_id = self._resolve_mailbox_id(label)
         after = checkpoint.jmap_after()
-        conditions: list[dict[str, Any]] = [{"hasKeyword": label}]
+        conditions: list[dict[str, Any]] = [{"inMailbox": mailbox_id}]
         if after is not None:
             conditions.append({"after": after})
         filter_ = (

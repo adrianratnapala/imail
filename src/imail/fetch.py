@@ -11,6 +11,7 @@ discussion for how to close that gap.
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -49,7 +50,8 @@ def run(client: JMAPClientProtocol, label: str, mailbox_dir: Path | None = None)
 
 
 def main() -> int:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    level = os.environ.get("IMAIL_LOG_LEVEL", "INFO")
+    logging.basicConfig(level=level, format="%(asctime)s %(levelname)s %(message)s")
     try:
         config = load_config()
         client = JMAPClient.connect(session_url=config.jmap_session_url, token=config.token)
