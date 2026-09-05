@@ -82,6 +82,28 @@ def test_query_label_combines_inMailbox_and_after_with_and():
     }
 
 
+def test_query_label_sends_limit_when_given():
+    bodies: list[bytes] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/session":
+            return httpx.Response(200, json=SESSION)
+        body = request.read()
+        bodies.append(body)
+        method = json.loads(body)["methodCalls"][0][0]
+        if method == "Mailbox/query":
+            return mailbox_query_response(["P3J6T"])
+        return httpx.Response(
+            200, json={"methodResponses": [["Email/query", {"ids": ["1"]}, "q"]]}
+        )
+
+    client = make_client(handler)
+    client.query_label(label="imail", checkpoint=FetchCheckpoint(), limit=5)
+
+    email_call = json.loads(bodies[1])["methodCalls"][0]
+    assert email_call[1]["limit"] == 5
+
+
 def test_query_label_raises_if_mailbox_name_is_ambiguous_or_missing():
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/session":

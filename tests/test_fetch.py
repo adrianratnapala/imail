@@ -13,12 +13,17 @@ class FakeClient:
         self._items = items
         self._fail_on = fail_on
 
-    def query_label(self, label: str, checkpoint: FetchCheckpoint) -> list[str]:
+    def query_label(
+        self, label: str, checkpoint: FetchCheckpoint, limit: int | None = None
+    ) -> list[str]:
         after = checkpoint.jmap_after()
         items = self._items
         if after is not None:
             items = [i for i in items if i.received_at > after]
-        return [i.id for i in items]
+        ids = [i.id for i in items]
+        if limit is not None:
+            ids = ids[:limit]
+        return ids
 
     def get_email(self, email_id: str) -> EmailRecord:
         if email_id == self._fail_on:
@@ -73,6 +78,23 @@ def test_failure_partway_through_halts_but_keeps_prior_progress():
     assert not (local_mailbox_dir() / "2.json").exists()
     checkpoint = load_checkpoint()
     assert checkpoint.last_received_at == "2026-08-01T00:00:00Z"
+
+
+def test_limit_caps_how_many_items_are_fetched():
+    items = [
+        item("1", "2026-08-01T00:00:00Z"),
+        item("2", "2026-08-02T00:00:00Z"),
+        item("3", "2026-08-03T00:00:00Z"),
+    ]
+
+    result = run(FakeClient(items), label="imail", limit=2)
+
+    assert result.fetched == 2
+    assert (local_mailbox_dir() / "1.json").exists()
+    assert (local_mailbox_dir() / "2.json").exists()
+    assert not (local_mailbox_dir() / "3.json").exists()
+    checkpoint = load_checkpoint()
+    assert checkpoint.last_received_at == "2026-08-02T00:00:00Z"
 
 
 def test_no_write_skips_local_mailbox_and_checkpoint_but_still_prints(capsys):

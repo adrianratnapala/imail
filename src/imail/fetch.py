@@ -34,6 +34,7 @@ def run(
     label: str,
     mailbox_dir: Path | None = None,
     write: bool = True,
+    limit: int | None = None,
 ) -> FetchResult:
     """One FETCHING run.
 
@@ -44,9 +45,15 @@ def run(
 
     write=False queries and prints results as usual but skips writing to
     the Local Mailbox and the Fetch Checkpoint entirely -- a dry run.
+
+    limit caps how many candidate Mail Items this run processes, passed
+    through to the query itself rather than trimmed after the fact. Capping
+    still advances the Checkpoint up to the last item actually processed,
+    so an uncapped (or differently-capped) next run picks up exactly where
+    this one stopped.
     """
     checkpoint = load_checkpoint()
-    ids = client.query_label(label=label, checkpoint=checkpoint)
+    ids = client.query_label(label=label, checkpoint=checkpoint, limit=limit)
     fetched = 0
     for email_id in ids:
         item = client.get_email(email_id)
@@ -70,14 +77,25 @@ def main() -> int:
         help="Query and print results without writing to the Local Mailbox or "
         "advancing the Fetch Checkpoint.",
     )
+    parser.add_argument(
+        "--limit",
+        type=int,
+        default=None,
+        metavar="N",
+        help="Fetch at most N candidate Mail Items this run (default: no limit, fetch all).",
+    )
     args = parser.parse_args()
+    if args.limit is not None and args.limit < 1:
+        parser.error("--limit must be a positive integer")
 
     level = os.environ.get("IMAIL_LOG_LEVEL", "INFO")
     logging.basicConfig(level=level, format="%(asctime)s %(levelname)s %(message)s")
     try:
         config = load_config()
         client = JMAPClient.connect(session_url=config.jmap_session_url, token=config.token)
-        result = run(client, label=config.whitelist_label, write=not args.no_write)
+        result = run(
+            client, label=config.whitelist_label, write=not args.no_write, limit=args.limit
+        )
     except Exception:
         logger.exception("FETCHING failed")
         return 1

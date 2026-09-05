@@ -51,7 +51,9 @@ class EmailRecord:
 class JMAPClientProtocol(Protocol):
     """What fetch.run() needs from a JMAP client -- lets tests substitute a fake."""
 
-    def query_label(self, label: str, checkpoint: FetchCheckpoint) -> list[str]: ...
+    def query_label(
+        self, label: str, checkpoint: FetchCheckpoint, limit: int | None = None
+    ) -> list[str]: ...
 
     def get_email(self, email_id: str) -> EmailRecord: ...
 
@@ -124,8 +126,13 @@ class JMAPClient:
             raise ValueError(f"Expected exactly one Mailbox named {name!r}, found {len(ids)}")
         return ids[0]
 
-    def query_label(self, label: str, checkpoint: FetchCheckpoint) -> list[str]:
+    def query_label(
+        self, label: str, checkpoint: FetchCheckpoint, limit: int | None = None
+    ) -> list[str]:
         """Mail Item ids carrying `label`, received after the checkpoint, oldest first.
+
+        limit caps how many ids the server returns, via JMAP's own `limit`
+        -- omit for no cap.
 
         Known simplification: this uses a strict receivedAt watermark, so
         two Mail Items with the exact same receivedAt timestamp at the
@@ -150,15 +157,14 @@ class JMAPClient:
             if len(conditions) == 1
             else {"operator": "AND", "conditions": conditions}
         )
-        call = [
-            "Email/query",
-            {
-                "accountId": self._account_id,
-                "filter": filter_,
-                "sort": [{"property": "receivedAt", "isAscending": True}],
-            },
-            "q",
-        ]
+        params: dict[str, Any] = {
+            "accountId": self._account_id,
+            "filter": filter_,
+            "sort": [{"property": "receivedAt", "isAscending": True}],
+        }
+        if limit is not None:
+            params["limit"] = limit
+        call = ["Email/query", params, "q"]
         [_, response, _] = self._call([call])[0]
         return response["ids"]
 
