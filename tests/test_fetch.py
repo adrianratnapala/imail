@@ -73,3 +73,16 @@ def test_failure_partway_through_halts_but_keeps_prior_progress():
     assert not (local_mailbox_dir() / "2.json").exists()
     checkpoint = load_checkpoint()
     assert checkpoint.last_received_at == "2026-08-01T00:00:00Z"
+
+
+def test_no_write_skips_local_mailbox_and_checkpoint_but_still_prints(capsys):
+    items = [item("1", "2026-08-01T00:00:00Z"), item("2", "2026-08-02T00:00:00Z")]
+
+    result = run(FakeClient(items), label="imail", write=False)
+
+    assert result.fetched == 2
+    assert not local_mailbox_dir().exists()
+    assert load_checkpoint() == FetchCheckpoint()
+    out = capsys.readouterr().out
+    assert "[1/2]" in out
+    assert "[2/2]" in out

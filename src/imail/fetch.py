@@ -10,6 +10,7 @@ discussion for how to close that gap.
 """
 from __future__ import annotations
 
+import argparse
 import logging
 import os
 from dataclasses import dataclass
@@ -28,38 +29,65 @@ class FetchResult:
     fetched: int
 
 
-def run(client: JMAPClientProtocol, label: str, mailbox_dir: Path | None = None) -> FetchResult:
+def run(
+    client: JMAPClientProtocol,
+    label: str,
+    mailbox_dir: Path | None = None,
+    write: bool = True,
+) -> FetchResult:
     """One FETCHING run.
 
     Raises on the first failure and does not catch it -- per the
     halt-rather-than-retry REQ, a failed run just stops, leaving the
     Checkpoint at the last Mail Item successfully written. The next run
     (scheduled or manual) picks up from there.
+
+    write=False queries and prints results as usual but skips writing to
+    the Local Mailbox and the Fetch Checkpoint entirely -- a dry run.
     """
     checkpoint = load_checkpoint()
     ids = client.query_label(label=label, checkpoint=checkpoint)
     fetched = 0
     for email_id in ids:
         item = client.get_email(email_id)
-        write_mail_item(item, directory=mailbox_dir)
-        checkpoint = advance(checkpoint, item)
-        save_checkpoint(checkpoint)
+        if write:
+            write_mail_item(item, directory=mailbox_dir)
+            checkpoint = advance(checkpoint, item)
+            save_checkpoint(checkpoint)
         fetched += 1
         print(f"  [{fetched}/{len(ids)}] {item.raw.get('subject', '(no subject)')}")
     return FetchResult(fetched=fetched)
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(
+        prog="imail-fetch",
+        description="FETCHING: pull whitelisted Mail Items into the Local Mailbox.",
+    )
+    parser.add_argument(
+        "--no-write",
+        action="store_true",
+        help="Query and print results without writing to the Local Mailbox or "
+        "advancing the Fetch Checkpoint.",
+    )
+    args = parser.parse_args()
+
     level = os.environ.get("IMAIL_LOG_LEVEL", "INFO")
     logging.basicConfig(level=level, format="%(asctime)s %(levelname)s %(message)s")
     try:
         config = load_config()
         client = JMAPClient.connect(session_url=config.jmap_session_url, token=config.token)
-        result = run(client, label=config.whitelist_label)
+        result = run(client, label=config.whitelist_label, write=not args.no_write)
     except Exception:
         logger.exception("FETCHING failed")
         return 1
-    logger.info("FETCHING complete: fetched %d Mail Items", result.fetched)
+    if args.no_write:
+        logger.info(
+            "FETCHING complete (--no-write, nothing persisted): %d Mail Items found",
+            result.fetched,
+        )
+    else:
+        logger.info("FETCHING complete: fetched %d Mail Items", result.fetched)
     return 0
 
 
