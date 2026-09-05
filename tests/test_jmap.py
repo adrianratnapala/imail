@@ -4,11 +4,12 @@ import httpx
 import pytest
 
 from imail.checkpoint import FetchCheckpoint
-from imail.jmap import JMAPClient
+from imail.jmap import PREFERRED_GET_BATCH_SIZE, JMAPClient
 
 SESSION = {
     "apiUrl": "https://jmap.example.test/api",
     "primaryAccounts": {"urn:ietf:params:jmap:mail": "u1"},
+    "capabilities": {"urn:ietf:params:jmap:core": {"maxObjectsInGet": 500}},
 }
 
 
@@ -116,7 +117,7 @@ def test_query_label_cursor_yields_full_records():
             return httpx.Response(
                 200, json={"methodResponses": [["Email/query", {"ids": ["1", "2"]}, "q"]]}
             )
-        [email_id] = body["methodCalls"][0][1]["ids"]
+        ids = body["methodCalls"][0][1]["ids"]
         return httpx.Response(
             200,
             json={
@@ -130,6 +131,7 @@ def test_query_label_cursor_yields_full_records():
                                     "receivedAt": "2026-08-01T00:00:00Z",
                                     "subject": f"subject {email_id}",
                                 }
+                                for email_id in ids
                             ]
                         },
                         "g",
@@ -146,6 +148,75 @@ def test_query_label_cursor_yields_full_records():
     assert [r.id for r in records] == ["1", "2"]
     assert records[0].raw["subject"] == "subject 1"
     assert records[1].raw["subject"] == "subject 2"
+
+
+def test_connect_caps_get_batch_size_at_preferred_when_server_allows_more():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=SESSION)  # maxObjectsInGet: 500
+
+    client = make_client(handler)
+
+    assert client._get_batch_size == PREFERRED_GET_BATCH_SIZE
+
+
+def test_connect_respects_server_max_when_lower_than_preferred():
+    small_max_session = {
+        **SESSION,
+        "capabilities": {"urn:ietf:params:jmap:core": {"maxObjectsInGet": 3}},
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=small_max_session)
+
+    client = make_client(handler)
+
+    assert client._get_batch_size == 3
+
+
+def test_query_label_cursor_batches_get_calls_by_maxObjectsInGet():
+    small_batch_session = {
+        **SESSION,
+        "capabilities": {"urn:ietf:params:jmap:core": {"maxObjectsInGet": 2}},
+    }
+    get_calls: list[list[str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/session":
+            return httpx.Response(200, json=small_batch_session)
+        body = json.loads(request.read())
+        method = body["methodCalls"][0][0]
+        if method == "Mailbox/query":
+            return mailbox_query_response(["P3J6T"])
+        if method == "Email/query":
+            return httpx.Response(
+                200,
+                json={
+                    "methodResponses": [
+                        ["Email/query", {"ids": ["1", "2", "3", "4", "5"]}, "q"]
+                    ]
+                },
+            )
+        ids = body["methodCalls"][0][1]["ids"]
+        get_calls.append(ids)
+        return httpx.Response(
+            200,
+            json={
+                "methodResponses": [
+                    [
+                        "Email/get",
+                        {"list": [{"id": i, "receivedAt": "2026-08-01T00:00:00Z"} for i in ids]},
+                        "g",
+                    ]
+                ]
+            },
+        )
+
+    client = make_client(handler)
+    cursor = client.query_label(label="imail", checkpoint=FetchCheckpoint())
+    records = list(cursor)
+
+    assert [r.id for r in records] == ["1", "2", "3", "4", "5"]
+    assert get_calls == [["1", "2"], ["3", "4"], ["5"]]
 
 
 def test_query_label_raises_if_mailbox_name_is_ambiguous_or_missing():

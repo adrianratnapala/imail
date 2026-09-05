@@ -24,6 +24,12 @@ logger = logging.getLogger("imail.jmap")
 MAIL_CAPABILITY = "urn:ietf:params:jmap:mail"
 CORE_CAPABILITY = "urn:ietf:params:jmap:core"
 
+PREFERRED_GET_BATCH_SIZE = 50
+"""Our own target Email/get batch size -- the server's maxObjectsInGet is
+a maximum, not a target; a server permitting a much larger batch doesn't
+mean we should ask for one. Keeps each batch's response small and bounds
+how much a crash mid-batch can force re-fetching."""
+
 EMAIL_PROPERTIES = [
     "id",
     "receivedAt",
@@ -84,9 +90,10 @@ class _EmailCursor:
         return len(self._ids)
 
     def __iter__(self) -> Iterator[EmailRecord]:
-        for email_id in self._ids:
-            [record] = self._client._get_emails([email_id])
-            yield record
+        batch_size = self._client._get_batch_size
+        for start in range(0, len(self._ids), batch_size):
+            batch = self._ids[start : start + batch_size]
+            yield from self._client._get_emails(batch)
 
 
 class JMAPClient:
@@ -100,11 +107,19 @@ class JMAPClient:
     touching real Fastmail.
     """
 
-    def __init__(self, session_url: str, api_url: str, account_id: str, http: httpx.Client):
+    def __init__(
+        self,
+        session_url: str,
+        api_url: str,
+        account_id: str,
+        http: httpx.Client,
+        get_batch_size: int,
+    ):
         self._session_url = session_url
         self._api_url = api_url
         self._account_id = account_id
         self._http = http
+        self._get_batch_size = get_batch_size
 
     @classmethod
     def connect(
@@ -117,11 +132,13 @@ class JMAPClient:
         resp = http.get(session_url)
         resp.raise_for_status()
         session = resp.json()
+        max_objects_in_get = session["capabilities"][CORE_CAPABILITY]["maxObjectsInGet"]
         return cls(
             session_url=session_url,
             api_url=session["apiUrl"],
             account_id=session["primaryAccounts"][MAIL_CAPABILITY],
             http=http,
+            get_batch_size=min(PREFERRED_GET_BATCH_SIZE, max_objects_in_get),
         )
 
     def _call(self, method_calls: list[list[Any]]) -> list[Any]:

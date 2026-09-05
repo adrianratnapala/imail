@@ -8,32 +8,38 @@ from imail.fetch import run
 from imail.jmap import EmailRecord, JMAPClient
 from imail.local_mailbox import local_mailbox_dir
 
-SESSION = {
-    "apiUrl": "https://jmap.example.test/api",
-    "primaryAccounts": {"urn:ietf:params:jmap:mail": "u1"},
-}
-
-
 def item(id_: str, received_at: str) -> EmailRecord:
     return EmailRecord(id=id_, received_at=received_at, raw={"id": id_, "receivedAt": received_at})
 
 
 def make_real_client(
-    items: list[EmailRecord], fail_on: str | None = None, mailbox_id: str = "P3J6T"
+    items: list[EmailRecord],
+    fail_on: str | None = None,
+    mailbox_id: str = "P3J6T",
+    max_objects_in_get: int = 500,
 ) -> JMAPClient:
     """A real JMAPClient backed by a fake in-memory JMAP "server" over `items`.
 
     Simulates just enough of Fastmail's JMAP surface for fetch.run() tests:
     session discovery, resolving a Mailbox by name, Email/query filtered by
     after/limit, and Email/get for whatever ids are asked for -- regardless
-    of how many land in one call, so this doesn't need to change once
-    JMAPClient starts batching Email/get.
+    of how many land in one call, so this doesn't need to change when
+    JMAPClient's batch size changes. max_objects_in_get lets a test force a
+    specific batch size where the batch boundary itself is what's being
+    tested; the default (500) means the whole item list normally lands in
+    one Email/get call, same as production against a real Fastmail-sized
+    maxObjectsInGet.
     """
+    session = {
+        "apiUrl": "https://jmap.example.test/api",
+        "primaryAccounts": {"urn:ietf:params:jmap:mail": "u1"},
+        "capabilities": {"urn:ietf:params:jmap:core": {"maxObjectsInGet": max_objects_in_get}},
+    }
     by_id = {i.id: i for i in items}
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/session":
-            return httpx.Response(200, json=SESSION)
+            return httpx.Response(200, json=session)
         body = json.loads(request.read())
         method, args, call_id = body["methodCalls"][0]
         if method == "Mailbox/query":
@@ -103,13 +109,29 @@ def test_running_twice_over_the_same_items_is_idempotent():
 def test_failure_partway_through_halts_but_keeps_prior_progress():
     items = [item("1", "2026-08-01T00:00:00Z"), item("2", "2026-08-02T00:00:00Z")]
 
+    # max_objects_in_get=1 forces one item per Email/get call, so item 1's
+    # batch completes and is persisted before item 2's separate batch fails.
     with pytest.raises(httpx.HTTPStatusError):
-        run(make_real_client(items, fail_on="2"), label="imail")
+        run(make_real_client(items, fail_on="2", max_objects_in_get=1), label="imail")
 
     assert (local_mailbox_dir() / "1.json").exists()
     assert not (local_mailbox_dir() / "2.json").exists()
     checkpoint = load_checkpoint()
     assert checkpoint.last_received_at == "2026-08-01T00:00:00Z"
+
+
+def test_failure_within_a_batch_loses_the_whole_batch():
+    items = [item("1", "2026-08-01T00:00:00Z"), item("2", "2026-08-02T00:00:00Z")]
+
+    # Default batch size comfortably covers both items in one Email/get
+    # call, so item 2 failing takes item 1 down with it -- neither was
+    # written, since neither was yielded before the call itself failed.
+    with pytest.raises(httpx.HTTPStatusError):
+        run(make_real_client(items, fail_on="2"), label="imail")
+
+    assert not (local_mailbox_dir() / "1.json").exists()
+    assert not (local_mailbox_dir() / "2.json").exists()
+    assert load_checkpoint() == FetchCheckpoint()
 
 
 def test_limit_caps_how_many_items_are_fetched():
