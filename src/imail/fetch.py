@@ -55,16 +55,15 @@ def run(
     this one stopped.
     """
     checkpoint = load_checkpoint()
-    ids = client.query_label(label=label, checkpoint=checkpoint, limit=limit)
+    cursor = client.query_label(label=label, checkpoint=checkpoint, limit=limit)
     fetched = 0
-    for email_id in ids:
-        item = client.get_email(email_id)
+    for item in cursor:
         if write:
             write_mail_item(item, directory=mailbox_dir)
             checkpoint = advance(checkpoint, item)
             save_checkpoint(checkpoint)
         fetched += 1
-        print(f"  [{fetched}/{len(ids)}] {item.raw.get('subject', '(no subject)')}")
+        print(f"  [{fetched}/{cursor.total}] {item.raw.get('subject', '(no subject)')}")
     return FetchResult(fetched=fetched)
 
 

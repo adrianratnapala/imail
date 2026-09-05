@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Iterator, Protocol
 
 import httpx
 
@@ -48,14 +48,45 @@ class EmailRecord:
     raw: dict[str, Any]
 
 
+class EmailCursor(Protocol):
+    """A one-pass, known-length stream of Mail Items from a query.
+
+    Iterating fetches each Mail Item's full content -- for now that's one
+    Email/get per item under the hood, same as calling get_email in a
+    loop would have been. Batching multiple ids into fewer Email/get
+    calls is a deferred follow-up and doesn't change this interface when
+    it lands -- callers only ever see individual EmailRecords.
+    """
+
+    @property
+    def total(self) -> int: ...
+
+    def __iter__(self) -> Iterator[EmailRecord]: ...
+
+
 class JMAPClientProtocol(Protocol):
     """What fetch.run() needs from a JMAP client -- lets tests substitute a fake."""
 
     def query_label(
         self, label: str, checkpoint: FetchCheckpoint, limit: int | None = None
-    ) -> list[str]: ...
+    ) -> EmailCursor: ...
 
-    def get_email(self, email_id: str) -> EmailRecord: ...
+
+class _EmailCursor:
+    """EmailCursor over ids already returned by an Email/query call."""
+
+    def __init__(self, client: "JMAPClient", ids: list[str]):
+        self._client = client
+        self._ids = ids
+
+    @property
+    def total(self) -> int:
+        return len(self._ids)
+
+    def __iter__(self) -> Iterator[EmailRecord]:
+        for email_id in self._ids:
+            [record] = self._client._get_emails([email_id])
+            yield record
 
 
 class JMAPClient:
@@ -128,8 +159,8 @@ class JMAPClient:
 
     def query_label(
         self, label: str, checkpoint: FetchCheckpoint, limit: int | None = None
-    ) -> list[str]:
-        """Mail Item ids carrying `label`, received after the checkpoint, oldest first.
+    ) -> EmailCursor:
+        """Mail Items carrying `label`, received after the checkpoint, oldest first.
 
         limit caps how many ids the server returns, via JMAP's own `limit`
         -- omit for no cap.
@@ -166,17 +197,23 @@ class JMAPClient:
             params["limit"] = limit
         call = ["Email/query", params, "q"]
         [_, response, _] = self._call([call])[0]
-        return response["ids"]
+        return _EmailCursor(self, response["ids"])
 
-    def get_email(self, email_id: str) -> EmailRecord:
+    def _get_emails(self, ids: list[str]) -> list[EmailRecord]:
+        """Full records for `ids`, in the same order as requested.
+
+        Email/get's response order isn't guaranteed to match the request
+        -- but query_label's caller (the Fetch Checkpoint machinery) relies
+        on receiving Mail Items in the ascending order Email/query sorted
+        them in, so this re-orders the response rather than trusting it
+        as-is. Raises if any requested id comes back in `notFound` rather
+        than silently returning fewer records than asked for.
+        """
         call = [
             "Email/get",
             {
                 "accountId": self._account_id,
-                # AR: So it looks liek we can fethc mmulitple IDs in one
-                # AR: HTTP request.  We should do that. There is still
-                # AR: some sense in keeping the batches capped.
-                "ids": [email_id],
+                "ids": ids,
                 "properties": EMAIL_PROPERTIES,
                 "fetchTextBodyValues": True,
                 "fetchHTMLBodyValues": True,
@@ -184,5 +221,10 @@ class JMAPClient:
             "g",
         ]
         [_, response, _] = self._call([call])[0]
-        [raw] = response["list"]
-        return EmailRecord(id=raw["id"], received_at=raw["receivedAt"], raw=raw)
+        if response.get("notFound"):
+            raise ValueError(f"Email/get could not find ids: {response['notFound']}")
+        by_id = {
+            raw["id"]: EmailRecord(id=raw["id"], received_at=raw["receivedAt"], raw=raw)
+            for raw in response["list"]
+        }
+        return [by_id[i] for i in ids]

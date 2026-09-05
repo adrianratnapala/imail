@@ -47,9 +47,9 @@ def test_query_label_resolves_mailbox_name_and_sends_inMailbox_filter():
         )
 
     client = make_client(handler)
-    ids = client.query_label(label="imail", checkpoint=FetchCheckpoint())
+    cursor = client.query_label(label="imail", checkpoint=FetchCheckpoint())
 
-    assert ids == ["1", "2"]
+    assert cursor.total == 2
     mailbox_call = json.loads(bodies[0])["methodCalls"][0]
     assert mailbox_call[1]["filter"] == {"name": "imail"}
     email_call = json.loads(bodies[1])["methodCalls"][0]
@@ -104,6 +104,50 @@ def test_query_label_sends_limit_when_given():
     assert email_call[1]["limit"] == 5
 
 
+def test_query_label_cursor_yields_full_records():
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/session":
+            return httpx.Response(200, json=SESSION)
+        body = json.loads(request.read())
+        method = body["methodCalls"][0][0]
+        if method == "Mailbox/query":
+            return mailbox_query_response(["P3J6T"])
+        if method == "Email/query":
+            return httpx.Response(
+                200, json={"methodResponses": [["Email/query", {"ids": ["1", "2"]}, "q"]]}
+            )
+        [email_id] = body["methodCalls"][0][1]["ids"]
+        return httpx.Response(
+            200,
+            json={
+                "methodResponses": [
+                    [
+                        "Email/get",
+                        {
+                            "list": [
+                                {
+                                    "id": email_id,
+                                    "receivedAt": "2026-08-01T00:00:00Z",
+                                    "subject": f"subject {email_id}",
+                                }
+                            ]
+                        },
+                        "g",
+                    ]
+                ]
+            },
+        )
+
+    client = make_client(handler)
+    cursor = client.query_label(label="imail", checkpoint=FetchCheckpoint())
+
+    records = list(cursor)
+
+    assert [r.id for r in records] == ["1", "2"]
+    assert records[0].raw["subject"] == "subject 1"
+    assert records[1].raw["subject"] == "subject 2"
+
+
 def test_query_label_raises_if_mailbox_name_is_ambiguous_or_missing():
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/session":
@@ -136,7 +180,7 @@ def test_get_email_returns_record():
         )
 
     client = make_client(handler)
-    record = client.get_email("1")
+    [record] = client._get_emails(["1"])
 
     assert record.id == "1"
     assert record.received_at == "2026-08-01T00:00:00Z"
@@ -146,3 +190,56 @@ def test_get_email_returns_record():
     assert call[1]["fetchHTMLBodyValues"] is True
     assert "textBody" in call[1]["properties"]
     assert "htmlBody" in call[1]["properties"]
+
+
+def test_get_emails_preserves_requested_order_even_if_response_is_unordered():
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/session":
+            return httpx.Response(200, json=SESSION)
+        return httpx.Response(
+            200,
+            json={
+                "methodResponses": [
+                    [
+                        "Email/get",
+                        {
+                            "list": [
+                                {"id": "2", "receivedAt": "2026-08-02T00:00:00Z"},
+                                {"id": "1", "receivedAt": "2026-08-01T00:00:00Z"},
+                            ]
+                        },
+                        "g",
+                    ]
+                ]
+            },
+        )
+
+    client = make_client(handler)
+    records = client._get_emails(["1", "2"])
+
+    assert [r.id for r in records] == ["1", "2"]
+
+
+def test_get_emails_raises_if_any_id_not_found():
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/session":
+            return httpx.Response(200, json=SESSION)
+        return httpx.Response(
+            200,
+            json={
+                "methodResponses": [
+                    [
+                        "Email/get",
+                        {
+                            "list": [{"id": "1", "receivedAt": "2026-08-01T00:00:00Z"}],
+                            "notFound": ["2"],
+                        },
+                        "g",
+                    ]
+                ]
+            },
+        )
+
+    client = make_client(handler)
+    with pytest.raises(ValueError):
+        client._get_emails(["1", "2"])
