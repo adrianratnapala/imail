@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -20,6 +21,7 @@ from imail.checkpoint import advance, load_checkpoint, save_checkpoint
 from imail.config import load_config
 from imail.jmap import JMAPClient, JMAPClientProtocol
 from imail.local_mailbox import write_mail_item
+from imail.paths import fetch_log_path
 
 logger = logging.getLogger("imail.fetch")
 
@@ -89,7 +91,11 @@ def main() -> int:
         parser.error("--limit must be a positive integer")
 
     level = os.environ.get("IMAIL_LOG_LEVEL", "INFO")
-    logging.basicConfig(level=level, format="%(asctime)s %(levelname)s %(message)s")
+    log_path = fetch_log_path()
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    file_handler = logging.FileHandler(log_path)
+    file_handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+    logging.basicConfig(level=level, handlers=[file_handler])
     try:
         config = load_config()
         client = JMAPClient.connect(session_url=config.jmap_session_url, token=config.token)
@@ -98,6 +104,7 @@ def main() -> int:
         )
     except Exception:
         logger.exception("FETCHING failed")
+        print(f"FETCHING failed -- see {log_path} for details", file=sys.stderr)
         return 1
     if args.no_write:
         logger.info(

@@ -33,3 +33,7 @@ def local_mailbox_dir() -> Path:
 
 def fetch_checkpoint_path() -> Path:
     return state_dir() / "fetch_checkpoint.json"
+
+
+def fetch_log_path() -> Path:
+    return state_dir() / "fetch.log"
