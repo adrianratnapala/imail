@@ -180,13 +180,20 @@ class JMAPClient:
         """Mail Items carrying `label`, received after the checkpoint, oldest first.
 
         limit caps how many ids the server returns, via JMAP's own `limit`
-        -- omit for no cap.
+        -- omit for no cap. Since ids already seen at the watermark get
+        filtered out afterwards (see below), a run can end up processing
+        fewer than `limit` genuinely-new items even when more exist -- an
+        acceptable imprecision for what `limit` is for (bounding a single
+        run, not guaranteeing its exact size).
 
-        Known simplification: this uses a strict receivedAt watermark, so
-        two Mail Items with the exact same receivedAt timestamp at the
-        checkpoint boundary could in principle be mishandled. A protocol-
-        correct fix is JMAP's own Email/queryChanges + queryState
-        mechanism; left for later, see docs/requirements.md Open Questions.
+        Fastmail's `after` filter is inclusive (receivedAt >= after,
+        confirmed against the real server), so without filtering, the
+        Mail Item that set the current watermark would match -- and get
+        re-fetched -- every single run, forever. checkpoint tracks which
+        ids were already seen at its own last_received_at specifically to
+        exclude those from the ids returned here; this also correctly
+        handles several Mail Items sharing one identical timestamp, not
+        just the single-item case.
 
         This method trusts the server's declared `sort` to actually be
         honored -- it doesn't re-sort or verify the returned ids itself.
@@ -214,7 +221,8 @@ class JMAPClient:
             params["limit"] = limit
         call = ["Email/query", params, "q"]
         [_, response, _] = self._call([call])[0]
-        return _EmailCursor(self, response["ids"])
+        ids = [i for i in response["ids"] if i not in checkpoint.seen_ids_at_last_received_at]
+        return _EmailCursor(self, ids)
 
     def _get_emails(self, ids: list[str]) -> list[EmailRecord]:
         """Full records for `ids`, in the same order as requested.

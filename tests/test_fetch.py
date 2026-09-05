@@ -53,7 +53,10 @@ def make_real_client(
             after = next((c["after"] for c in conditions if "after" in c), None)
             candidates = items
             if after is not None:
-                candidates = [i for i in candidates if i.received_at > after]
+                # Real Fastmail's `after` is inclusive (>=), confirmed
+                # against the live server -- not the >  a naive reading
+                # of "received after this date" would suggest.
+                candidates = [i for i in candidates if i.received_at >= after]
             ids = [i.id for i in candidates]
             if "limit" in args:
                 ids = ids[: args["limit"]]

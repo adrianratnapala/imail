@@ -105,6 +105,26 @@ def test_query_label_sends_limit_when_given():
     assert email_call[1]["limit"] == 5
 
 
+def test_query_label_excludes_ids_already_seen_at_the_watermark():
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/session":
+            return httpx.Response(200, json=SESSION)
+        body = json.loads(request.read())
+        method = body["methodCalls"][0][0]
+        if method == "Mailbox/query":
+            return mailbox_query_response(["P3J6T"])
+        # Fastmail's inclusive `after` re-returns the boundary item "1".
+        return httpx.Response(
+            200, json={"methodResponses": [["Email/query", {"ids": ["1", "2"]}, "q"]]}
+        )
+
+    client = make_client(handler)
+    checkpoint = FetchCheckpoint("2026-08-01T00:00:00Z", frozenset({"1"}))
+    cursor = client.query_label(label="imail", checkpoint=checkpoint)
+
+    assert cursor.total == 1
+
+
 def test_query_label_cursor_yields_full_records():
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/session":
