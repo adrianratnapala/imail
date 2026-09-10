@@ -99,7 +99,11 @@ thing it exists to constrain.
 >
 > A marker, persisted between FETCHING runs, recording how far into the
 > Provider's whitelisted mail stream FETCHING has already pulled into the
-> Local Mailbox.
+> Local Mailbox — not just a timestamp, but also which Mail Items at that
+> exact timestamp have already been pulled. Both parts matter: Fastmail's
+> JMAP `after` filter is inclusive of the boundary instant, so a timestamp
+> alone can't distinguish "everything at this instant is accounted for"
+> from "only some of it is."
 
 > DEF: FETCHING
 >
