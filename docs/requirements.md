@@ -201,6 +201,22 @@ Fetch Checkpoint exists to avoid.
 > Then no Mail Items are re-fetched and the Local Mailbox contains no
 > duplicates
 
+> REQ: Advance accumulates seen ids at the same timestamp.
+>
+> Given a Fetch Checkpoint already at some receivedAt timestamp
+> When FETCHING processes another Mail Item sharing that exact timestamp
+> Then the Checkpoint's set of seen ids at that timestamp gains the new
+> Mail Item's id, rather than replacing what was already recorded there
+
+> REQ: Advance resets seen ids once the timestamp moves forward.
+>
+> Given a Fetch Checkpoint already at some receivedAt timestamp with ids
+> recorded as seen there
+> When FETCHING processes a Mail Item with a strictly later timestamp
+> Then the Checkpoint's seen-ids set is replaced with just that new Mail
+> Item's id, since nothing at the old timestamp can ever be returned by a
+> future query again
+
 > REQ: PROCESSING is memoized and idempotent.
 >
 > Given a Local Mailbox containing both Mail Items that already have an
@@ -285,6 +301,15 @@ queries for nothing else:
 > When FETCHING queries the Provider for candidate Mail Items
 > Then the query filters on both the Whitelist Mailbox and "received after
 > the Checkpoint", combined with AND, and nothing else
+
+> REQ: Query label excludes ids already seen at the watermark.
+>
+> Given a Fetch Checkpoint whose seen-ids set already contains some id
+> When FETCHING queries the Provider for candidate Mail Items and that
+> same id comes back again, since Fastmail's `after` filter is inclusive
+> of the boundary instant
+> Then that id is filtered out before FETCHING ever asks for its content,
+> leaving only genuinely new Mail Items to process
 
 > REQ: Get email returns record.
 >
@@ -514,15 +539,18 @@ Label
 2. Run fetches all candidates and advances checkpoint.
 3. Second run only fetches new items.
 4. Running twice over the same items is idempotent.
-5. PROCESSING is memoized and idempotent.
-6. Failure partway through halts but keeps prior progress.
-7. A failed PROCESSING run leaves the rest of the batch simply unsummarized.
-8. Query label resolves mailbox name and sends `inMailbox` filter.
-9. Query label combines `inMailbox` and after with AND.
-10. Get email returns record.
-11. SUMMARIZATION's tool/permission surface is minimized.
-12. Mail content is presented to SUMMARIZATION as untrusted data.
-13. SUMMARIZATION's output is validated before use.
-14. Provider secrets are never stored in the version-controlled worktree.
-15. Config, state, and generated data are kept in separate directories.
-16. MVP's output is Item Summaries persisted to imail's own state.
+5. Advance accumulates seen ids at the same timestamp.
+6. Advance resets seen ids once the timestamp moves forward.
+7. PROCESSING is memoized and idempotent.
+8. Failure partway through halts but keeps prior progress.
+9. A failed PROCESSING run leaves the rest of the batch simply unsummarized.
+10. Query label resolves mailbox name and sends `inMailbox` filter.
+11. Query label combines `inMailbox` and after with AND.
+12. Query label excludes ids already seen at the watermark.
+13. Get email returns record.
+14. SUMMARIZATION's tool/permission surface is minimized.
+15. Mail content is presented to SUMMARIZATION as untrusted data.
+16. SUMMARIZATION's output is validated before use.
+17. Provider secrets are never stored in the version-controlled worktree.
+18. Config, state, and generated data are kept in separate directories.
+19. MVP's output is Item Summaries persisted to imail's own state.
