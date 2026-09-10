@@ -1,7 +1,7 @@
 # imail Requirements
 
 **Status:** Draft — MVP scope
-**Last updated:** 2026-09-03
+**Last updated:** 2026-09-05
 
 This document is the specification of the Minimal Viable Product (MVP) of
 `imail`, an AI helper for my email — as an MVP it will simply label emails
@@ -31,9 +31,11 @@ and that test lives in `tests/`.
 
 In outline, the `imail` MVP pipeline works as follows:
 
-* **Filtering:** Adrian creates Fastmail Rules that apply the `imail`
-  Label to whitelisted messages. Applying a Label is non-exclusive, unlike
-  filing into a folder.
+* **Filtering:** Adrian applies the `imail` Label to whitelisted messages
+  via Fastmail's Labels interface. Label assignment is non-exclusive — a
+  message can carry it alongside its normal organization — see
+  [Provider Integration: Fastmail](#3-provider-integration-fastmail) for
+  how this actually maps onto JMAP.
 * **FETCHING:** mechanistic code that connects to Fastmail over **JMAP**
   (not IMAP) and pulls Mail Items carrying the `imail` Label into the
   Local Mailbox on disk. The only process with Provider credentials at
@@ -153,10 +155,14 @@ Fetch Checkpoint exists to avoid.
 > DEF: Label
 >
 > A tag SUMMARIZATION assigns to a Mail Item as part of its Item Summary —
-> the same term Fastmail itself uses for this non-exclusive,
-> non-folder-moving kind of categorization. For MVP, Labels are
-> **open-vocabulary**: SUMMARIZATION invents whatever Labels fit each Mail
-> Item, rather than choosing from a fixed taxonomy. Fine-grained,
+> the same term Fastmail itself uses for this kind of open-ended,
+> non-exclusive categorization: a message can carry several Labels at
+> once, whether or not a given Label happens to be backed by a JMAP
+> keyword or a Mailbox under the hood (see
+> [Provider Integration: Fastmail](#3-provider-integration-fastmail)). For
+> MVP, Labels are **open-vocabulary**: SUMMARIZATION invents whatever
+> Labels fit each Mail Item, rather than choosing from a fixed taxonomy.
+> Fine-grained,
 > overlapping Labels are expected and useful — they are the raw material a
 > later Digest pass clusters on. MVP Labels exist only in imail's own
 > state; they are not written back to the Provider (see
@@ -237,15 +243,18 @@ decision, not a correctness one; see [Scheduling](#6-scheduling).
 and how the Whitelist gets populated; this section pins down the specific
 technical choices.
 
-Fastmail's JMAP model separates *mailbox membership* (folders) from
-*keywords* (Labels, in Fastmail's own UI terminology), much as Gmail
-separates messages from labels — the same separation that lets FETCHING
-treat a Label as the Whitelist without touching folder structure, and that
-will let a later pass write Labels back as keywords too (see
-[Deferred and Out of Scope for MVP](#8-deferred-and-out-of-scope-for-mvp)).
-JMAP also allows fetching headers/metadata for a filtering pass before
-pulling full bodies, which is relevant to the pre-MVP scaffolding step
-noted below.
+Fastmail's Labels UI mode displays Mailbox (folder) membership as label
+chips: a Label created through that interface is backed by a real JMAP
+Mailbox, not a keyword, even though it behaves like a non-exclusive
+Gmail-style label — a message's `mailboxIds` can include several
+Mailboxes (Labels) at once. This was confirmed directly against the real
+account: `imail`'s own Whitelist Label matched zero Mail Items via JMAP's
+`hasKeyword` filter, and turned out to be a Mailbox named `imail`
+instead. FETCHING resolves the Whitelist Label's name to its Mailbox id
+(`Mailbox/query`, filtered by exact name match) and filters `Email/query`
+by `inMailbox`, not `hasKeyword`. JMAP also allows fetching
+headers/metadata for a filtering pass before pulling full bodies, which
+is relevant to the pre-MVP scaffolding step noted below.
 
 MVP targets Fastmail only: even though a Gmail MCP integration happens to
 be available in this environment, Gmail access is not implemented in MVP.
@@ -261,18 +270,20 @@ Fastmail's own Rules, authored by Adrian. FETCHING treats membership in
 the Adrian-designated Whitelist Label as the Whitelist directly, and
 queries for nothing else:
 
-> REQ: Query whitelisted ids sends `hasKeyword` filter and returns ids.
+> REQ: Query label resolves mailbox name and sends `inMailbox` filter.
 >
-> Given no Fetch Checkpoint yet (a first run)
+> Given the Whitelist Label's name
 > When FETCHING queries the Provider for candidate Mail Items
-> Then the query's only filter is membership in the Whitelist Label — no
-> sender, content, or other condition authored in `imail`'s own code
+> Then it first resolves that name to a Mailbox id via a separate
+> Mailbox/query call, then the query's only filter is membership in that
+> Mailbox — no sender, content, or other condition authored in `imail`'s
+> own code
 
-> REQ: Query whitelisted ids combines label and after with AND.
+> REQ: Query label combines `inMailbox` and after with AND.
 >
 > Given a Fetch Checkpoint already advanced to some point
 > When FETCHING queries the Provider for candidate Mail Items
-> Then the query filters on both the Whitelist Label and "received after
+> Then the query filters on both the Whitelist Mailbox and "received after
 > the Checkpoint", combined with AND, and nothing else
 
 > REQ: Get email returns record.
@@ -419,8 +430,11 @@ decided:
   newsletters covering one topic, a multi-person email thread, etc.). May
   also reshape or reconcile the Label vocabulary as a side effect of that
   clustering. Not part of MVP.
-- **Writing Labels back to the Provider** as JMAP keywords, and any other
-  Provider-side write. MVP's Labels live only in imail's own state.
+- **Writing Labels back to the Provider** — mechanism undetermined (a JMAP
+  keyword, a Mailbox, or something else; `imail`'s own Whitelist Label
+  turned out to be a Mailbox, so a keyword isn't a safe default
+  assumption) — and any other Provider-side write. MVP's Labels live only
+  in imail's own state.
 - **Delivering output to Adrian** — a digest email or otherwise. When this
   is built, JMAP `EmailSubmission` vs. plain SMTP is the implementation
   choice to make. MVP's output is read directly from imail's own state
@@ -481,10 +495,6 @@ decided:
 Unlike [Deferred and Out of Scope for MVP](#8-deferred-and-out-of-scope-for-mvp),
 these are things MVP does need answers to, just not yet decided:
 
-- The exact Fastmail Label name to use for the Whitelist — the current
-  working draft (a Sieve rule tagging `*.substack.com` senders) uses
-  `imail` — and the full set of Rule(s)/Sieve conditions Adrian needs to
-  populate it beyond that first draft.
 - The exact mechanism for scoping SUMMARIZATION's tool permissions in a
   headless Claude Code invocation (which CLI flags/config).
 - The on-disk format/schema for the Local Mailbox and for Item Summaries
@@ -507,8 +517,8 @@ Label
 5. PROCESSING is memoized and idempotent.
 6. Failure partway through halts but keeps prior progress.
 7. A failed PROCESSING run leaves the rest of the batch simply unsummarized.
-8. Query whitelisted ids sends `hasKeyword` filter and returns ids.
-9. Query whitelisted ids combines label and after with AND.
+8. Query label resolves mailbox name and sends `inMailbox` filter.
+9. Query label combines `inMailbox` and after with AND.
 10. Get email returns record.
 11. SUMMARIZATION's tool/permission surface is minimized.
 12. Mail content is presented to SUMMARIZATION as untrusted data.
