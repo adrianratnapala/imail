@@ -15,6 +15,24 @@ from imail.jmap import EmailRecord
 from imail.paths import local_mailbox_dir
 
 
+def mail_item_path(item_id: str, directory: Path | None = None) -> Path:
+    directory = directory or local_mailbox_dir()
+    return directory / f"{item_id}.json"
+
+
+def list_mail_item_ids(directory: Path | None = None) -> set[str]:
+    """All ids in the Local Mailbox -- one directory read, not a
+    per-id stat() call."""
+    directory = directory or local_mailbox_dir()
+    return {p.stem for p in directory.glob("*.json")}
+
+
+def read_mail_item(item_id: str, directory: Path | None = None) -> EmailRecord:
+    directory = directory or local_mailbox_dir()
+    raw = json.loads(mail_item_path(item_id, directory).read_text())
+    return EmailRecord(id=raw["id"], received_at=raw["receivedAt"], raw=raw)
+
+
 def write_mail_item(item: EmailRecord, directory: Path | None = None) -> Path:
     """Writes one Mail Item to the Local Mailbox.
 
@@ -23,7 +41,7 @@ def write_mail_item(item: EmailRecord, directory: Path | None = None) -> Path:
     """
     directory = directory or local_mailbox_dir()
     directory.mkdir(parents=True, exist_ok=True)
-    path = directory / f"{item.id}.json"
+    path = mail_item_path(item.id, directory)
     tmp_path = path.with_suffix(".json.tmp")
     tmp_path.write_text(json.dumps(item.raw, indent=2, sort_keys=True))
     tmp_path.replace(path)  # atomic on POSIX: never leaves a half-written Mail Item

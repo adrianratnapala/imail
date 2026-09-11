@@ -41,3 +41,7 @@ def fetch_log_path() -> Path:
 
 def item_summary_dir() -> Path:
     return share_dir() / "summaries"
+
+
+def process_log_path() -> Path:
+    return state_dir() / "process.log"
