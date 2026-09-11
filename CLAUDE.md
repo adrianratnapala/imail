@@ -1,7 +1,14 @@
 # CLAUDE.md
 
 Conventions for `docs/requirements.md` and any future formal spec documents
-in this project.
+in this project, and general project workflow rules.
+
+## Git workflow
+
+Never run `git push` without an explicit, per-instance instruction from
+Adrian. Commits are fine to create autonomously as work lands; pushing
+them to the shared GitHub remote is not — always wait to be asked, every
+time, even if a push was just approved for the previous commit.
 
 ## Requirements-document format
 
