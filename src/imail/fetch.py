@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import logging.handlers
 import os
 import sys
 from dataclasses import dataclass
@@ -92,7 +93,9 @@ def main() -> int:
     level = os.environ.get("IMAIL_LOG_LEVEL", "INFO")
     log_path = fetch_log_path()
     log_path.parent.mkdir(parents=True, exist_ok=True)
-    file_handler = logging.FileHandler(log_path)
+    file_handler = logging.handlers.TimedRotatingFileHandler(
+        log_path, when="D", backupCount=7
+    )
     file_handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
     logging.basicConfig(level=level, handlers=[file_handler])
     try:
