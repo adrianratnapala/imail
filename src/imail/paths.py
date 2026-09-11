@@ -37,3 +37,7 @@ def fetch_checkpoint_path() -> Path:
 
 def fetch_log_path() -> Path:
     return state_dir() / "fetch.log"
+
+
+def item_summary_dir() -> Path:
+    return share_dir() / "summaries"
