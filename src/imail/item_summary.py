@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from imail.atomic import write_text_atomic
 from imail.paths import item_summary_dir
 from imail.summarize import ItemSummary
 
@@ -40,11 +41,7 @@ def write_item_summary(summary: ItemSummary, directory: Path | None = None) -> P
     effect, same idempotency trick local_mailbox.py uses.
     """
     directory = directory or item_summary_dir()
-    directory.mkdir(parents=True, exist_ok=True)
     path = item_summary_path(summary.id, directory)
-    tmp_path = path.with_suffix(".json.tmp")
-    tmp_path.write_text(
-        json.dumps({"summary": summary.summary, "labels": summary.labels}, indent=2)
-    )
-    tmp_path.replace(path)  # atomic on POSIX: never leaves a half-written Item Summary
+    content = json.dumps({"summary": summary.summary, "labels": summary.labels}, indent=2)
+    write_text_atomic(path, content)
     return path

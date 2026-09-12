@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from imail.atomic import write_text_atomic
 from imail.jmap import EmailRecord
 from imail.paths import local_mailbox_dir
 
@@ -40,9 +41,6 @@ def write_mail_item(item: EmailRecord, directory: Path | None = None) -> Path:
     which is what makes FETCHING idempotent at this layer.
     """
     directory = directory or local_mailbox_dir()
-    directory.mkdir(parents=True, exist_ok=True)
     path = mail_item_path(item.id, directory)
-    tmp_path = path.with_suffix(".json.tmp")
-    tmp_path.write_text(json.dumps(item.raw, indent=2, sort_keys=True))
-    tmp_path.replace(path)  # atomic on POSIX: never leaves a half-written Mail Item
+    write_text_atomic(path, json.dumps(item.raw, indent=2, sort_keys=True))
     return path

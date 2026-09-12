@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from imail.atomic import write_text_atomic
 from imail.paths import fetch_checkpoint_path
 
 if TYPE_CHECKING:
@@ -83,15 +84,11 @@ def load_checkpoint(path: Path | None = None) -> FetchCheckpoint:
 
 def save_checkpoint(checkpoint: FetchCheckpoint, path: Path | None = None) -> None:
     path = path or fetch_checkpoint_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.with_suffix(".json.tmp")
-    tmp_path.write_text(
-        json.dumps(
-            {
-                "last_received_at": checkpoint.last_received_at,
-                "seen_ids_at_last_received_at": sorted(checkpoint.seen_ids_at_last_received_at),
-            },
-            indent=2,
-        )
+    content = json.dumps(
+        {
+            "last_received_at": checkpoint.last_received_at,
+            "seen_ids_at_last_received_at": sorted(checkpoint.seen_ids_at_last_received_at),
+        },
+        indent=2,
     )
-    tmp_path.replace(path)  # atomic on POSIX
+    write_text_atomic(path, content)
