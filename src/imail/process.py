@@ -16,6 +16,7 @@ import logging.handlers
 import os
 import sys
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 
 from imail.item_summary import list_item_summary_ids, write_item_summary
@@ -44,6 +45,15 @@ ceiling, not a protocol-declared limit the way Email/get's is."""
 @dataclass(frozen=True)
 class ProcessResult:
     processed: int
+
+
+def _format_timestamp_with_age(received_at: str) -> str:
+    dt = datetime.fromisoformat(received_at)
+    age_minutes = int((datetime.now(timezone.utc) - dt).total_seconds() // 60)
+    days, remainder = divmod(age_minutes, 24 * 60)
+    hours, minutes = divmod(remainder, 60)
+    when = dt.strftime("%Y-%m-%d %H:%M")
+    return f"{when} ({days}d {hours}h {minutes}m ago)"
 
 
 def _pending_items(
@@ -119,6 +129,13 @@ def run(
             write_item_summary(summary, directory=summaries_dir)
         processed += 1
         print(f"  [{processed}/{len(summaries)}] {summary.id}: {summary.summary}")
+
+    still_pending = pending[len(batch):]
+    if still_pending:
+        oldest = _format_timestamp_with_age(still_pending[0].received_at)
+        print(f"{processed}/{len(batch)} items processed, {len(still_pending)} remain (oldest: {oldest})")
+    else:
+        print(f"{processed}/{len(batch)} items processed, 0 remain")
     return ProcessResult(processed=processed)
 
 
