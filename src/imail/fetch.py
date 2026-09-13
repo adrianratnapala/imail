@@ -16,6 +16,7 @@ import logging.handlers
 import os
 import sys
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 from imail.checkpoint import advance, load_checkpoint, save_checkpoint
@@ -64,7 +65,8 @@ def run(
             checkpoint = advance(checkpoint, item)
             save_checkpoint(checkpoint)
         fetched += 1
-        print(f"  [{fetched}/{cursor.total}] {item.raw.get('subject', '(no subject)')}")
+        when = datetime.fromisoformat(item.received_at).strftime("%Y-%m-%d %H:%M")
+        print(f"  [{fetched}/{cursor.total}] {when} {item.raw.get('subject', '(no subject)')}")
     return FetchResult(fetched=fetched)
 
 
