@@ -141,7 +141,7 @@ def run(
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        prog="imail-process",
+        prog="imail-process-batch",
         description="PROCESSING: turn whitelisted Mail Items into Item Summaries.",
     )
     parser.add_argument(

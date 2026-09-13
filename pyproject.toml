@@ -14,7 +14,7 @@ dev = [
 
 [project.scripts]
 imail-fetch = "imail.fetch:main"
-imail-process = "imail.process:main"
+imail-process-batch = "imail.process:main"
 
 [build-system]
 requires = ["hatchling"]
