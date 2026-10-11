@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import subprocess
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Protocol
 
 from imail.jmap import EmailRecord
@@ -94,26 +95,25 @@ class PiSummarizer:
             + json.dumps(payload, indent=2)
         )
 
-        schema = {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "id": {"type": "string"},
-                    "summary": {"type": "string"},
-                    "labels": {"type": "array", "items": {"type": "string"}},
-                },
-                "required": ["id", "summary", "labels"],
-                "additionalProperties": False,
-            },
-        }
+        # Load the static prompt template and schema
+        base_dir = Path(__file__).resolve().parent.parent.parent
+        template_path = base_dir / "docs" / "prompt-templates" / "summarize.md"
+        schema_path = base_dir / "src" / "imail" / "summary_schema.json"
+
+        with open(template_path, "r") as f:
+            template_text = f.read().strip()
+            
+        with open(schema_path, "r") as f:
+            schema_text = f.read().strip()
+
+        static_system_prompt = f"{template_text}\n\nSCHEMA:\n{schema_text}"
 
         cmd = [
             "pi",
             "-p",
             "-nt",
             "--system-prompt",
-            f"You are a strict data processor. Always reply with raw, valid JSON matching this schema, with no markdown formatting or backticks:\n{json.dumps(schema)}",
+            static_system_prompt,
             prompt,
         ]
 
