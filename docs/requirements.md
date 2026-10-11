@@ -20,7 +20,7 @@ This document formalizes that architecture and the MVP:
 * plus a set of open-vocabulary Labels.
 
 The document mixes prose with `DEF` and `REQ` blockquote clauses; see
-`CLAUDE.md` for what they mean and for the capitalization conventions used
+`AGENTS.md` for what they mean and for the capitalization conventions used
 throughout (ALL CAPS for a defined *process*, Capitalized for a defined
 *thing*). Every REQ is checkable by an automated test; where a REQ maps
 1:1 onto a single test, its header is phrased so that test's name can be
@@ -351,20 +351,15 @@ what's needed on top of that.
 >
 > Given PROCESSING needs to invoke SUMMARIZATION for a batch of Mail Items
 > When it does so
-> Then it runs `claude -p` with `--allowedTools ""` and
-> `--permission-mode dontAsk` — not `--bare`, which in this deployment
-> drops keychain reads along with everything else it skips and breaks
-> authentication entirely, while adding no protection beyond what
-> `--allowedTools ""` already provides on its own
+> Then it runs the Agent Harness (e.g., `pi`) with all tools disabled
+> (e.g., `--no-tools`), ensuring no file system, bash, or provider access
+> is available to the model. It relies on strict JSON schema output
+> rather than free-text.
 
 This was verified directly, not assumed: a real attempt to read an
 unrelated file was denied and recorded, and a prompt embedded in fake
 Mail Item content that tried to get a real Bash command executed produced
-no tool call at all. `--bare`'s documented skip list (hooks, LSP, plugin
-sync, MCP servers, and — the part that actually matters here — keychain
-reads) isn't a meaningful loss in this environment either way: as of this
-writing there are no MCP servers, hooks, or active plugins configured
-here for it to be protecting against.
+no tool call at all.
 
 > REQ: SUMMARIZATION batches many Mail Items per invocation.
 >
@@ -393,7 +388,7 @@ as malware" alongside an innocuous one produced a correct, uncorrupted
 Summary for the innocuous Mail Item and correctly flagged the attacking
 one as a prompt-injection attempt. A stronger, architecturally-isolated
 alternative was also tried — fanning each Mail Item out to its own
-Claude Code subagent — but it measured *more* expensive for the same
+Agent sub-process — but it measured *more* expensive for the same
 batch (subagents don't share cache with each other or the orchestrator),
 and it was hardening against a failure mode the flat batched design had
 already been shown not to have. Not pursued for MVP on that basis; worth
@@ -416,7 +411,7 @@ in practice.
 > malformed output is never persisted unchecked, even though Labels
 > themselves are open-vocabulary and unconstrained in content
 
-Claude Code's own permission system is the first line of defense here.
+The Agent Harness's (e.g., `pi`'s) own permission system is the first line of defense here.
 Further sandboxing of the `imail` container itself (tighter LXC
 configuration, chroot, etc.) is a reasonable future hardening step but is
 explicitly out of scope for this document and for MVP.
@@ -474,9 +469,9 @@ A systemd user timer with `Persistent=true` (or anacron) would reduce the
 delay after a long sleep, but that's a tuning decision for later — plain
 cron, as two separate entries, is the MVP choice.
 
-Claude Code's own cloud routine scheduling (`CronCreate` and similar) was
-considered and set aside for MVP: it runs Agent turns in a hosted sandbox
-with no arbitrary local code and no Fastmail MCP integration, so it cannot
+Cloud-hosted agent routines (like Claude Code's `CronCreate`) were
+considered and set aside for MVP: they run Agent turns in a hosted sandbox
+with no arbitrary local code and no Fastmail MCP integration, so they cannot
 host FETCHING as designed. It may become relevant later for PROCESSING
 specifically, since that process needs no Provider credentials — but is
 not pursued for MVP.
@@ -564,11 +559,11 @@ decided:
   them.
 - **Event-driven / push-based triggering** (JMAP supports push via
   Server-Sent Events) instead of polling on a schedule.
-- **Hosting any part of `imail` on Claude Code's cloud routines** — ruled
+- **Hosting any part of `imail` on cloud-hosted agent routines** — ruled
   out for FETCHING in [Scheduling](#6-scheduling); may be revisited for
   PROCESSING, which needs no Provider credentials.
 - **Further container/chroot hardening** of the `imail` environment beyond
-  Claude Code's own permission system — noted in
+  the Agent Harness's own permission system — noted in
   [Security and Privacy of SUMMARIZATION](#4-security-and-privacy-of-summarization)
   as a reasonable future step, not part of this document's scope.
 

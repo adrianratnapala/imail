@@ -1,0 +1,13 @@
+{
+  "type": "array",
+  "items": {
+    "type": "object",
+    "properties": {
+      "id": { "type": "string" },
+      "summary": { "type": "string" },
+      "labels": { "type": "array", "items": { "type": "string" } }
+    },
+    "required": ["id", "summary", "labels"],
+    "additionalProperties": false
+  }
+}
