@@ -46,7 +46,7 @@ def trigger_pipeline(run_real_summarization: bool = False) -> str:
     
     # 2. PROCESSING (loop over local mirror and summarize)
     if run_real_summarization:
-        summarizer = PiSummarizer()
+        summarizer = GeminiSummarizer()
     else:
         summarizer = DummySummarizer()
         

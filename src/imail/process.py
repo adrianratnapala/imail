@@ -115,6 +115,9 @@ def run(
     if not batch:
         return ProcessResult(processed=0)
 
+    # Note: DummySummarizer in tests simulates a whole batch failing/dropping
+    # to test atomicity, so we pass the whole batch through to the Protocol
+    # even though real Summarizers iterate individually internally for isolation.
     summaries = summarizer.summarize(batch)
     batch_ids = {item.id for item in batch}
     result_ids = {s.id for s in summaries}
@@ -174,9 +177,8 @@ def main() -> int:
     file_handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
     logging.basicConfig(level=level, handlers=[file_handler])
     try:
-        # NOTE: the real, headless-Claude-Code-backed Summarizer doesn't
-        # exist yet -- DummySummarizer stands in. See summarize.py.
-        summarizer = DummySummarizer()
+        # We now default to the direct-API GeminiSummarizer
+        summarizer = PiSummarizer() if os.environ.get("USE_PI_SUMMARIZER") else GeminiSummarizer()
         result = run(summarizer, write=not args.no_write, limit=args.limit)
     except Exception:
         logger.exception("PROCESSING failed")

@@ -93,76 +93,79 @@ class GeminiSummarizer:
         if not items:
             return []
 
-        # Optimization TODO #1: XML-style formatting for lower token counts
-        xml_parts = []
+        # We enforce 5x1 Isolation structurally inside the Summarizer loop itself.
+        # This keeps the top-level processing batch logic exactly the same, 
+        # while preventing cross-contamination at the prompt layer.
+        all_summaries = []
         for item in items:
+            # Optimization TODO #1: XML-style formatting for lower token counts
             subject = item.raw.get("subject", "").replace("<", "&lt;").replace(">", "&gt;")
             snippet = item.raw.get("snippet", "").replace("<", "&lt;").replace(">", "&gt;")
-            xml_parts.append(
+            
+            xml_payload = (
                 f'<email id="{item.id}">\n'
                 f'  <subject>{subject}</subject>\n'
                 f'  <snippet>{snippet}</snippet>\n'
                 f'</email>'
             )
 
-        prompt = (
-            "Summarize the following email items. For each item, provide a brief prose "
-            "summary and an open-vocabulary list of labels.\n\n"
-            + "\n".join(xml_parts)
-        )
-
-        base_dir = Path(__file__).resolve().parent.parent.parent
-        template_path = base_dir / "docs" / "prompt-templates" / "summarize.md"
-        schema_path = base_dir / "src" / "imail" / "summary_schema.json"
-
-        with open(template_path, "r") as f:
-            template_text = f.read().strip()
-            
-        with open(schema_path, "r") as f:
-            schema_text = f.read().strip()
-
-        static_system_prompt = f"{template_text}\n\nSCHEMA:\n{schema_text}"
-
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent?key={self.api_key}"
-        
-        payload = {
-            "system_instruction": {
-                "parts": [{"text": static_system_prompt}]
-            },
-            "contents": [{
-                "parts": [{"text": prompt}]
-            }],
-            "generationConfig": {
-                "responseMimeType": "application/json"
-            }
-        }
-
-        # Keep a reference to the usage metadata for telemetry
-        self.last_usage = {}
-
-        response = httpx.post(url, json=payload, timeout=60.0)
-        response.raise_for_status()
-        data = response.json()
-        
-        self.last_usage = data.get("usageMetadata", {})
-
-        try:
-            raw_text = data["candidates"][0]["content"]["parts"][0]["text"]
-            result_json = json.loads(raw_text)
-        except (KeyError, IndexError, json.JSONDecodeError) as e:
-            raise RuntimeError(f"Failed to parse Gemini output: {data}") from e
-
-        summaries = []
-        for d in result_json:
-            summaries.append(
-                ItemSummary(
-                    id=d["id"],
-                    summary=d["summary"],
-                    labels=d["labels"],
-                )
+            prompt = (
+                "Summarize the following email items. For each item, provide a brief prose "
+                "summary and an open-vocabulary list of labels.\n\n"
+                + xml_payload
             )
 
-        return summaries
+            base_dir = Path(__file__).resolve().parent.parent.parent
+            template_path = base_dir / "docs" / "prompt-templates" / "summarize.md"
+            schema_path = base_dir / "src" / "imail" / "summary_schema.json"
+
+            with open(template_path, "r") as f:
+                template_text = f.read().strip()
+                
+            with open(schema_path, "r") as f:
+                schema_text = f.read().strip()
+
+            static_system_prompt = f"{template_text}\n\nSCHEMA:\n{schema_text}"
+
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent?key={self.api_key}"
+            
+            payload = {
+                "system_instruction": {
+                    "parts": [{"text": static_system_prompt}]
+                },
+                "contents": [{
+                    "parts": [{"text": prompt}]
+                }],
+                "generationConfig": {
+                    "responseMimeType": "application/json"
+                }
+            }
+
+            response = httpx.post(url, json=payload, timeout=60.0)
+            response.raise_for_status()
+            data = response.json()
+            
+            # Aggregate usage stats across all the 1x1 calls
+            usage = data.get("usageMetadata", {})
+            for k in ["promptTokenCount", "candidatesTokenCount", "cachedContentTokenCount", "totalTokenCount"]:
+                self.last_usage[k] = self.last_usage.get(k, 0) + usage.get(k, 0)
+
+            try:
+                raw_text = data["candidates"][0]["content"]["parts"][0]["text"]
+                result_json = json.loads(raw_text)
+            except (KeyError, IndexError, json.JSONDecodeError) as e:
+                raise RuntimeError(f"Failed to parse Gemini output: {data}") from e
+
+            for d in result_json:
+                all_summaries.append(
+                    ItemSummary(
+                        id=d["id"],
+                        summary=d["summary"],
+                        labels=d["labels"],
+                    )
+                )
+
+        return all_summaries
 
 
 class PiSummarizer:
