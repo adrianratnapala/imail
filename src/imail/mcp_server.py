@@ -13,7 +13,7 @@ from imail.config import load_config
 from imail.jmap import JMAPClient
 from imail.fetch import run as run_fetch
 from imail.process import run as run_process
-from imail.summarize import DummySummarizer, PiSummarizer
+from imail.summarize import DummySummarizer, PiSummarizer, GeminiSummarizer
 from imail.local_mailbox import list_mail_item_ids
 from imail.item_summary import item_summary_path, list_item_summary_ids
 

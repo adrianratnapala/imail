@@ -88,10 +88,16 @@ class GeminiSummarizer:
         self.api_key = os.environ.get("GEMINI_API_KEY")
         if not self.api_key:
             raise ValueError("GEMINI_API_KEY environment variable is required")
+            
+        # Keep a reference to the usage metadata for telemetry
+        self.last_usage = {}
 
     def summarize(self, items: list[EmailRecord]) -> list[ItemSummary]:
         if not items:
             return []
+            
+        # Reset telemetry for this run
+        self.last_usage = {}
 
         # We enforce 5x1 Isolation structurally inside the Summarizer loop itself.
         # This keeps the top-level processing batch logic exactly the same, 
