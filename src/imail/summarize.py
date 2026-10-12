@@ -12,10 +12,13 @@ before any real SUMMARIZATION cost is incurred.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
+
+import httpx
 
 from imail.jmap import EmailRecord
 
@@ -64,6 +67,102 @@ class DummySummarizer:
                 )
             )
         return results
+
+
+class GeminiSummarizer:
+    """A working mechanistic summarizer that calls the Gemini API directly via HTTPX.
+
+    Implements Optimization TODOs:
+    - Zero Node.js boot latency (direct API call).
+    - Zero harness overhead (no AGENTS.md or pi base prompts).
+    - XML-style input formatting for token efficiency.
+    """
+
+    def __init__(self, model: str | None = None):
+        # Default to the environment's selected model, or a fast fallback
+        self.model = model or os.environ.get("PI_MODEL", "gemini-1.5-flash")
+        # Ensure we don't accidentally use a provider prefix like "google/"
+        if self.model.startswith("google/"):
+            self.model = self.model[7:]
+            
+        self.api_key = os.environ.get("GEMINI_API_KEY")
+        if not self.api_key:
+            raise ValueError("GEMINI_API_KEY environment variable is required")
+
+    def summarize(self, items: list[EmailRecord]) -> list[ItemSummary]:
+        if not items:
+            return []
+
+        # Optimization TODO #1: XML-style formatting for lower token counts
+        xml_parts = []
+        for item in items:
+            subject = item.raw.get("subject", "").replace("<", "&lt;").replace(">", "&gt;")
+            snippet = item.raw.get("snippet", "").replace("<", "&lt;").replace(">", "&gt;")
+            xml_parts.append(
+                f'<email id="{item.id}">\n'
+                f'  <subject>{subject}</subject>\n'
+                f'  <snippet>{snippet}</snippet>\n'
+                f'</email>'
+            )
+
+        prompt = (
+            "Summarize the following email items. For each item, provide a brief prose "
+            "summary and an open-vocabulary list of labels.\n\n"
+            + "\n".join(xml_parts)
+        )
+
+        base_dir = Path(__file__).resolve().parent.parent.parent
+        template_path = base_dir / "docs" / "prompt-templates" / "summarize.md"
+        schema_path = base_dir / "src" / "imail" / "summary_schema.json"
+
+        with open(template_path, "r") as f:
+            template_text = f.read().strip()
+            
+        with open(schema_path, "r") as f:
+            schema_text = f.read().strip()
+
+        static_system_prompt = f"{template_text}\n\nSCHEMA:\n{schema_text}"
+
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent?key={self.api_key}"
+        
+        payload = {
+            "system_instruction": {
+                "parts": [{"text": static_system_prompt}]
+            },
+            "contents": [{
+                "parts": [{"text": prompt}]
+            }],
+            "generationConfig": {
+                "responseMimeType": "application/json"
+            }
+        }
+
+        # Keep a reference to the usage metadata for telemetry
+        self.last_usage = {}
+
+        response = httpx.post(url, json=payload, timeout=60.0)
+        response.raise_for_status()
+        data = response.json()
+        
+        self.last_usage = data.get("usageMetadata", {})
+
+        try:
+            raw_text = data["candidates"][0]["content"]["parts"][0]["text"]
+            result_json = json.loads(raw_text)
+        except (KeyError, IndexError, json.JSONDecodeError) as e:
+            raise RuntimeError(f"Failed to parse Gemini output: {data}") from e
+
+        summaries = []
+        for d in result_json:
+            summaries.append(
+                ItemSummary(
+                    id=d["id"],
+                    summary=d["summary"],
+                    labels=d["labels"],
+                )
+            )
+
+        return summaries
 
 
 class PiSummarizer:
