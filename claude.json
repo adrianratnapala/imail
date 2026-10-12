@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "imail": {
+      "command": "uv",
+      "args": [
+        "run",
+        "imail-mcp"
+      ],
+      "env": {
+        "PYTHONUNBUFFERED": "1"
+      }
+    }
+  }
+}
