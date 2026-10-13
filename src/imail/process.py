@@ -23,7 +23,7 @@ from imail.item_summary import list_item_summary_ids, write_item_summary
 from imail.jmap import EmailRecord
 from imail.local_mailbox import list_mail_item_ids, local_mailbox_dir, read_mail_item
 from imail.paths import process_log_path
-from imail.summarize import DummySummarizer, SummarizerProtocol
+from imail.summarize import DummySummarizer, GeminiSummarizer, SummarizerProtocol
 
 logger = logging.getLogger("imail.process")
 
@@ -177,8 +177,7 @@ def main() -> int:
     file_handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
     logging.basicConfig(level=level, handlers=[file_handler])
     try:
-        # We now default to the direct-API GeminiSummarizer
-        summarizer = PiSummarizer() if os.environ.get("USE_PI_SUMMARIZER") else GeminiSummarizer()
+        summarizer = GeminiSummarizer()
         result = run(summarizer, write=not args.no_write, limit=args.limit)
     except Exception:
         logger.exception("PROCESSING failed")

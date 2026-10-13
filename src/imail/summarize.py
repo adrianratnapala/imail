@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -78,17 +77,21 @@ class GeminiSummarizer:
     - XML-style input formatting for token efficiency.
     """
 
-    def __init__(self, model: str | None = None):
+    def __init__(self, model: str | None = None, http: httpx.Client | None = None):
         # Default to the environment's selected model, or a fast fallback
         self.model = model or os.environ.get("PI_MODEL", "gemini-1.5-flash")
         # Ensure we don't accidentally use a provider prefix like "google/"
         if self.model.startswith("google/"):
             self.model = self.model[7:]
-            
+
         self.api_key = os.environ.get("GEMINI_API_KEY")
         if not self.api_key:
             raise ValueError("GEMINI_API_KEY environment variable is required")
-            
+
+        # Injectable so tests can swap in an httpx.MockTransport, same as
+        # JMAPClient -- never touches the real Gemini API in the test suite.
+        self._http = http or httpx.Client()
+
         # Keep a reference to the usage metadata for telemetry
         self.last_usage = {}
 
@@ -147,7 +150,7 @@ class GeminiSummarizer:
                 }
             }
 
-            response = httpx.post(url, json=payload, timeout=60.0)
+            response = self._http.post(url, json=payload, timeout=60.0)
             response.raise_for_status()
             data = response.json()
             
@@ -172,85 +175,3 @@ class GeminiSummarizer:
                 )
 
         return all_summaries
-
-
-class PiSummarizer:
-    """A working mechanistic summarizer that shells out to Pi.
-
-    Maintains the flexibility of taking a variable batch size, lumping the
-    items into a single prompt call to the Agent Harness.
-    """
-
-    def summarize(self, items: list[EmailRecord]) -> list[ItemSummary]:
-        if not items:
-            return []
-
-        # Build a minimal representation for the prompt. We include
-        # subject, snippet, and body (if available) to give the LLM context.
-        payload = []
-        for item in items:
-            payload.append(
-                {
-                    "id": item.id,
-                    "subject": item.raw.get("subject", ""),
-                    "snippet": item.raw.get("snippet", ""),
-                }
-            )
-
-        prompt = (
-            "Summarize the following email items. For each item, provide a brief prose "
-            "summary and an open-vocabulary list of labels.\n\n"
-            + json.dumps(payload, indent=2)
-        )
-
-        # Load the static prompt template and schema
-        base_dir = Path(__file__).resolve().parent.parent.parent
-        template_path = base_dir / "docs" / "prompt-templates" / "summarize.md"
-        schema_path = base_dir / "src" / "imail" / "summary_schema.json"
-
-        with open(template_path, "r") as f:
-            template_text = f.read().strip()
-            
-        with open(schema_path, "r") as f:
-            schema_text = f.read().strip()
-
-        static_system_prompt = f"{template_text}\n\nSCHEMA:\n{schema_text}"
-
-        cmd = [
-            "pi",
-            "-p",
-            "-nt",
-            "--system-prompt",
-            static_system_prompt,
-            prompt,
-        ]
-
-        # Use subprocess to invoke Pi headlessly
-        result = subprocess.run(cmd, capture_output=True, text=True, check=True)
-
-        raw_output = result.stdout.strip()
-        # Clean up any potential markdown backticks that models might still output
-        if raw_output.startswith("```json"):
-            raw_output = raw_output[7:]
-        if raw_output.startswith("```"):
-            raw_output = raw_output[3:]
-        if raw_output.endswith("```"):
-            raw_output = raw_output[:-3]
-        raw_output = raw_output.strip()
-
-        try:
-            data = json.loads(raw_output)
-        except json.JSONDecodeError as e:
-            raise RuntimeError(f"Failed to parse Pi output: {result.stdout}") from e
-
-        summaries = []
-        for d in data:
-            summaries.append(
-                ItemSummary(
-                    id=d["id"],
-                    summary=d["summary"],
-                    labels=d["labels"],
-                )
-            )
-
-        return summaries
