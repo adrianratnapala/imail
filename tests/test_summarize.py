@@ -10,10 +10,18 @@ from imail.summarize import DummySummarizer, GeminiSummarizer, ItemSummary
 
 
 def item(id_: str, subject: str = "hi", snippet: str = "body") -> EmailRecord:
+    """Builds a Mail Item with the real JMAP body shape -- `textBody` is
+    body-part metadata pointing at `bodyValues` by partId, not a flat
+    `snippet` field (there's no such JMAP property), so the fake matches
+    what GeminiSummarizer actually receives from read_mail_item()."""
     return EmailRecord(
         id=id_,
         received_at="2026-08-01T00:00:00Z",
-        raw={"subject": subject, "snippet": snippet},
+        raw={
+            "subject": subject,
+            "textBody": [{"partId": "1"}],
+            "bodyValues": {"1": {"value": snippet}},
+        },
     )
 
 
@@ -214,6 +222,40 @@ def test_gemini_summarizer_raises_on_http_error(monkeypatch):
 
     with pytest.raises(httpx.HTTPStatusError):
         GeminiSummarizer(http=http).summarize([item("1")])
+
+
+def test_gemini_summarizer_falls_back_to_html_body_and_strips_tags(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    http, requests_seen = make_gemini_client()
+    mail_item = EmailRecord(
+        id="1",
+        received_at="2026-08-01T00:00:00Z",
+        raw={
+            "subject": "hi",
+            "textBody": [],
+            "htmlBody": [{"partId": "2"}],
+            "bodyValues": {"2": {"value": "<p>hello <b>world</b></p>"}},
+        },
+    )
+
+    GeminiSummarizer(http=http).summarize([mail_item])
+
+    prompt_text = requests_seen[0]["contents"][0]["parts"][0]["text"]
+    assert "hello" in prompt_text and "world" in prompt_text
+    assert "<p>" not in prompt_text and "<b>" not in prompt_text
+
+
+def test_gemini_summarizer_truncates_long_body_to_snippet(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    http, requests_seen = make_gemini_client()
+    mail_item = item("1", snippet="x" * 5000)
+
+    GeminiSummarizer(http=http).summarize([mail_item])
+
+    prompt_text = requests_seen[0]["contents"][0]["parts"][0]["text"]
+    snippet_in_prompt = re.search(r"<snippet>(.*)</snippet>", prompt_text, re.DOTALL).group(1)
+    assert len(snippet_in_prompt) == 1003  # SNIPPET_MAX_CHARS + "..."
+    assert snippet_in_prompt.endswith("...")
 
 
 def test_gemini_summarizer_requires_api_key(monkeypatch):

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -20,6 +21,40 @@ from typing import Protocol
 import httpx
 
 from imail.jmap import EmailRecord
+
+SNIPPET_MAX_CHARS = 1000
+"""Cap on how much body text goes into a prompt per Mail Item. Real
+email bodies run from ~100 chars to 170k+ chars (newsletters); sending
+the full body would blow up SUMMARIZATION's cost unpredictably, so this
+is a preview, not the whole thing -- a tuning parameter, not derived
+from anything."""
+
+
+def _extract_snippet(raw: dict, max_chars: int = SNIPPET_MAX_CHARS) -> str:
+    """Pull a plain-text preview out of a JMAP Email object's body.
+
+    JMAP never puts body text directly on the Email object -- `textBody`
+    and `htmlBody` are lists of body-part metadata (partId, type, ...),
+    and the actual text lives in `bodyValues`, keyed by partId. Prefers
+    the text/plain part; falls back to the HTML part with tags stripped
+    if there's no usable text/plain content.
+    """
+    body_values = raw.get("bodyValues") or {}
+
+    def parts_text(parts: list[dict]) -> str:
+        return "".join(
+            body_values.get(part["partId"], {}).get("value", "") for part in parts
+        )
+
+    text = parts_text(raw.get("textBody") or [])
+    if not text.strip():
+        html = parts_text(raw.get("htmlBody") or [])
+        text = re.sub(r"<[^>]+>", " ", html)
+
+    text = " ".join(text.split())
+    if len(text) > max_chars:
+        text = text[:max_chars] + "..."
+    return text
 
 
 @dataclass(frozen=True)
@@ -109,7 +144,7 @@ class GeminiSummarizer:
         for item in items:
             # Optimization TODO #1: XML-style formatting for lower token counts
             subject = item.raw.get("subject", "").replace("<", "&lt;").replace(">", "&gt;")
-            snippet = item.raw.get("snippet", "").replace("<", "&lt;").replace(">", "&gt;")
+            snippet = _extract_snippet(item.raw).replace("<", "&lt;").replace(">", "&gt;")
             
             xml_payload = (
                 f'<email id="{item.id}">\n'
