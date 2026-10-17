@@ -141,13 +141,13 @@ Fetch Checkpoint exists to avoid.
 > The Agent step that turns each Mail Item into its own Item Summary — one
 > Summary per Mail Item, not per Thread; each reply in a thread gets its
 > own. That's a statement about output granularity, not about how many
-> times the underlying model gets invoked: for cost reasons, PROCESSING
-> batches many Mail Items into a single SUMMARIZATION call rather than
-> invoking it once per Mail Item (see
+> times the underlying model gets invoked: PROCESSING invokes
+> SUMMARIZATION once per Mail Item rather than batching several into a
+> single call (see
 > [Security and Privacy of SUMMARIZATION](#4-security-and-privacy-of-summarization)
-> for why), while still producing one independent Item Summary per Mail
-> Item in that batch. Runs with a deliberately minimized tool/permission
-> surface and no direct Provider access of its own.
+> for why), each invocation producing its own independent Item Summary.
+> Runs with a deliberately minimized tool/permission surface and no
+> direct Provider access of its own.
 
 > DEF: Item Summary
 >
@@ -347,29 +347,48 @@ what's needed on top of that.
 > search, Obsidian writes, etc.) that the feature explicitly requires —
 > never granted by default "in case it's useful later"
 
-> REQ: SUMMARIZATION runs headless with an empty tool allowlist.
+> REQ: SUMMARIZATION has no tool-invocation capability available to it.
 >
 > Given PROCESSING needs to invoke SUMMARIZATION for a batch of Mail Items
 > When it does so
-> Then it runs the Agent Harness (e.g., `pi`) with all tools disabled
-> (e.g., `--no-tools`), ensuring no file system, bash, or provider access
-> is available to the model. It relies on strict JSON schema output
-> rather than free-text.
+> Then it calls the configured LLM API directly over HTTPS, with no
+> tools, function-calling, file system, Bash, or Provider access
+> configured in the request — there is no Agent Harness or
+> tool-execution loop in the call path at all for a malicious prompt to
+> target. It relies on a strict JSON response schema rather than
+> free-text.
 
-This was verified directly, not assumed: a real attempt to read an
-unrelated file was denied and recorded, and a prompt embedded in fake
-Mail Item content that tried to get a real Bash command executed produced
-no tool call at all.
+An earlier prototype of this invocation shape ran through a general-purpose
+Agent Harness (Claude Code) with its tool allowlist emptied, rather than
+calling an LLM API directly, and that shape was verified directly, not
+assumed: a real attempt to read an unrelated file was denied and recorded,
+and a prompt embedded in fake Mail Item content that tried to get a real
+Bash command executed produced no tool call at all. The shipped design
+goes further structurally: it never boots a harness or a tool-execution
+loop in the first place, so there's no tool-permission configuration that
+could be gotten wrong later.
 
 > REQ: SUMMARIZATION isolates Mail Items per invocation.
 >
 > Given PROCESSING has several Mail Items awaiting an Item Summary
 > When it invokes SUMMARIZATION
-> Then it sends exactly one Mail Item per invocation via a strict
-> structured output constraint, rather than batching multiple items
-> into a single LLM prompt. This ensures perfect security isolation,
-> preventing cross-contamination or prompt-injection leakage between
-> untrusted emails.
+> Then it sends exactly one Mail Item per invocation, never batching
+> multiple items into a single request, so one Mail Item's content can
+> never influence another's summary or Labels
+
+This is a cost/isolation trade-off, not a free property, and it was
+measured rather than assumed: running one Mail Item per request instead
+of batching many into one costs on the order of 190 extra prompt tokens
+per email — the fixed system prompt and output schema getting re-sent on
+every call instead of amortized across a batch — which came to well under
+a thousandth of a cent per email on a current cheap model's pricing.
+Cheap enough that paying for full isolation outright beats trying to
+batch safely; this should be re-measured if either the per-token price or
+the system prompt's size grows materially. How much pending work one
+PROCESSING run attempts, and how many Mail Items go into one
+SUMMARIZATION request, are independent decisions — the latter is fixed
+at one for the reason above, the former is a separate cost/latency
+tuning knob.
 
 > REQ: Mail content is presented to SUMMARIZATION as untrusted data.
 >
@@ -387,10 +406,11 @@ no tool call at all.
 > malformed output is never persisted unchecked, even though Labels
 > themselves are open-vocabulary and unconstrained in content
 
-The Agent Harness's (e.g., `pi`'s) own permission system is the first line of defense here.
-Further sandboxing of the `imail` container itself (tighter LXC
-configuration, chroot, etc.) is a reasonable future hardening step but is
-explicitly out of scope for this document and for MVP.
+Having no tool-execution capability in the call path at all, rather than a
+harness's permission system correctly denying it, is the first line of
+defense here. Further sandboxing of the `imail` container itself (tighter
+LXC configuration, chroot, etc.) is a reasonable future hardening step but
+is explicitly out of scope for this document and for MVP.
 
 ## 5. Storage and Secrets Layout
 
@@ -539,7 +559,8 @@ decided:
   out for FETCHING in [Scheduling](#6-scheduling); may be revisited for
   PROCESSING, which needs no Provider credentials.
 - **Further container/chroot hardening** of the `imail` environment beyond
-  the Agent Harness's own permission system — noted in
+  having no tool-execution capability in SUMMARIZATION's call path in the
+  first place — noted in
   [Security and Privacy of SUMMARIZATION](#4-security-and-privacy-of-summarization)
   as a reasonable future step, not part of this document's scope.
 
@@ -548,9 +569,13 @@ decided:
 Unlike [Deferred and Out of Scope for MVP](#8-deferred-and-out-of-scope-for-mvp),
 these are things MVP does need answers to, just not yet decided:
 
-- The exact SUMMARIZATION batch size — a tuning parameter, not a protocol
-  limit like `Email/get`'s `maxObjectsInGet`, so it needs picking
-  pragmatically once PROCESSING exists to tune it against.
+- How many pending Mail Items one PROCESSING run should attempt — a
+  tuning parameter, not a protocol limit like `Email/get`'s
+  `maxObjectsInGet`, picked pragmatically (5 to 50) but not yet validated
+  against real SUMMARIZATION cost or quality at the upper end. (How many
+  Mail Items go into one SUMMARIZATION request is a separate, already
+  resolved question — see
+  [Security and Privacy of SUMMARIZATION](#4-security-and-privacy-of-summarization).)
 - The on-disk format/schema for the Local Mailbox and for Item Summaries
   (e.g. one file per Mail Item vs. a single indexed store). For Item
   Summaries specifically, whatever format is chosen needs to support an
@@ -578,7 +603,7 @@ Label
 12. Query label excludes ids already seen at the watermark.
 13. Get email returns record.
 14. SUMMARIZATION's tool/permission surface is minimized.
-15. SUMMARIZATION runs headless with an empty tool allowlist.
+15. SUMMARIZATION has no tool-invocation capability available to it.
 16. SUMMARIZATION isolates Mail Items per invocation.
 17. Mail content is presented to SUMMARIZATION as untrusted data.
 18. SUMMARIZATION's output is validated before use.
