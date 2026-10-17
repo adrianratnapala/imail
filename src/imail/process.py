@@ -39,7 +39,26 @@ MAX_BATCH_SIZE = 50
 MAX_BATCH_SIZE of them and leaves the rest for the next run to pick back
 up -- untested at what point SUMMARIZATION's cost or quality stops
 scaling flatly with batch size, so this is a deliberately conservative
-ceiling, not a protocol-declared limit the way Email/get's is."""
+ceiling, not a protocol-declared limit the way Email/get's is.
+
+This is a per-run item count, independent of ITEMS_PER_REQUEST below:
+how much pending work one run attempts, vs. how that work is split into
+SUMMARIZATION invocations, are separate questions. How many requests one
+run makes falls out of the two (ceil(batch size / ITEMS_PER_REQUEST)),
+rather than being its own dial."""
+
+ITEMS_PER_REQUEST = 1
+"""How many Mail Items go into one SUMMARIZATION invocation (one Gemini
+request). Measured directly: a request's fixed overhead (system prompt
++ schema, re-sent every call instead of amortized across a batch) costs
+~190 extra prompt tokens per item at ITEMS_PER_REQUEST=1 versus batching
+many items into one request -- on gemini-3.5-flash-lite's $0.30/1M input
+rate, under a thousandth of a cent per email. Fixed at 1 for the
+isolation this buys (a single Mail Item's content can only affect that
+one request, never a neighbor's), since the cost of giving that up is
+negligible on current pricing and prompt size -- revisit if either
+grows materially (a pricier/more capable model, a much larger system
+prompt)."""
 
 
 @dataclass(frozen=True)
@@ -86,14 +105,19 @@ def run(
     limit: int | None = None,
     min_batch_size: int = MIN_BATCH_SIZE,
     max_batch_size: int = MAX_BATCH_SIZE,
+    items_per_request: int = ITEMS_PER_REQUEST,
 ) -> ProcessResult:
     """One PROCESSING run.
 
     Raises on the first failure and does not catch it -- per the
     halt-rather-than-retry REQ. Nothing needs unwinding: each Item
     Summary is written independently, so whatever was already persisted
-    before the failure stays done, and the next run's memoization scan
-    picks up the remainder with no special recovery step.
+    before the failure stays done -- including earlier requests within
+    this same run, when items_per_request splits the batch into several
+    -- and the next run's memoization scan picks up the remainder with
+    no special recovery step. Atomicity is therefore scoped to one
+    request (items_per_request Mail Items succeed or fail together),
+    not to the whole run.
 
     Below min_batch_size pending Mail Items, a run is a no-op, unless
     limit is given explicitly -- a human asking for a small run on
@@ -115,23 +139,22 @@ def run(
     if not batch:
         return ProcessResult(processed=0)
 
-    # Note: DummySummarizer in tests simulates a whole batch failing/dropping
-    # to test atomicity, so we pass the whole batch through to the Protocol
-    # even though real Summarizers iterate individually internally for isolation.
-    summaries = summarizer.summarize(batch)
-    batch_ids = {item.id for item in batch}
-    result_ids = {s.id for s in summaries}
-    if result_ids != batch_ids:
-        raise ValueError(
-            f"SUMMARIZATION returned ids {result_ids} but batch was {batch_ids}"
-        )
-
     processed = 0
-    for summary in summaries:
-        if write:
-            write_item_summary(summary, directory=summaries_dir)
-        processed += 1
-        print(f"  [{processed}/{len(summaries)}] {summary.id}: {summary.summary}")
+    for start in range(0, len(batch), items_per_request):
+        request_items = batch[start : start + items_per_request]
+        summaries = summarizer.summarize(request_items)
+        request_ids = {item.id for item in request_items}
+        result_ids = {s.id for s in summaries}
+        if result_ids != request_ids:
+            raise ValueError(
+                f"SUMMARIZATION returned ids {result_ids} but request was {request_ids}"
+            )
+
+        for summary in summaries:
+            if write:
+                write_item_summary(summary, directory=summaries_dir)
+            processed += 1
+            print(f"  [{processed}/{len(batch)}] {summary.id}: {summary.summary}")
 
     still_pending = pending[len(batch):]
     if still_pending:
